@@ -1,0 +1,36 @@
+import { createHash } from 'node:crypto'
+
+/**
+ * Per-person profile: everything that makes Nadia *theirs* — their chosen
+ * face and voice, their own Simli key (one live face session per key), their
+ * MCP tools, and their charter additions. Storage lands per person under the
+ * key derived from their sign-in email; profiles never mix across people.
+ */
+export interface PersonProfile {
+  /** Simli face ID for the character this person chose. */
+  faceId: string
+  /** ElevenLabs voice ID this person chose. */
+  voiceId: string
+  /** Reference to the person's own Simli API key in the secrets store — never the key itself. */
+  simliKeyRef: string | null
+  /** Reference to the person's own Otari (LLM) API key — required once their generous free tier runs out. Never the key itself. */
+  otariKeyRef: string | null
+  /** Names of the MCP tools this person has connected. */
+  mcpTools: string[]
+  /** This person's own charter additions, layered under the charter's fences. */
+  charterAdditions: string
+}
+
+export const DEFAULT_PROFILE: PersonProfile = {
+  faceId: '14c60d62-6ebf-424d-b626-1f4f91c33b04', // Anna
+  voiceId: 'XrExE9yKIg1WjnnlVkGX', // Matilda
+  simliKeyRef: null,
+  otariKeyRef: null,
+  mcpTools: [],
+  charterAdditions: '',
+}
+
+/** Stable storage key for a person, derived from their sign-in email. */
+export function personKeyFromEmail(email: string): string {
+  return createHash('sha256').update(email.trim().toLowerCase()).digest('hex').slice(0, 32)
+}

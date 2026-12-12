@@ -1,5 +1,6 @@
 import { generateSimliSessionToken } from 'simli-client'
 import { NextResponse } from 'next/server'
+import { DEFAULT_PROFILE } from '@/lib/person'
 
 export const runtime = 'nodejs'
 
@@ -11,7 +12,7 @@ export async function POST() {
     const { session_token } = await generateSimliSessionToken({
       apiKey,
       config: {
-        faceId: '14c60d62-6ebf-424d-b626-1f4f91c33b04',
+        faceId: DEFAULT_PROFILE.faceId,
         maxSessionLength: 1800,
         maxIdleTime: 180,
       },

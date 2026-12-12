@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { DEFAULT_PROFILE } from '@/lib/person'
 
 export const runtime = 'nodejs'
 export const maxDuration = 60
@@ -11,7 +12,7 @@ export async function POST(request: Request) {
   if (typeof text !== 'string' || !text.trim() || text.length > 1800) return NextResponse.json({ error: 'Speech text must be between 1 and 1800 characters.' }, { status: 400 })
 
   try {
-    const upstream = await fetch('https://api.elevenlabs.io/v1/text-to-speech/XrExE9yKIg1WjnnlVkGX?output_format=pcm_16000', {
+    const upstream = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${DEFAULT_PROFILE.voiceId}?output_format=pcm_16000`, {
       method: 'POST',
       headers: { 'xi-api-key': apiKey, 'content-type': 'application/json', accept: 'application/octet-stream' },
       body: JSON.stringify({ text: text.trim(), model_id: 'eleven_multilingual_v2' }),

@@ -3,6 +3,9 @@ const nextConfig = {
   typescript: {
     ignoreBuildErrors: true,
   },
+  outputFileTracingIncludes: {
+    '/api/chat': ['./CHARTER.md'],
+  },
   images: {
     unoptimized: true,
   },
