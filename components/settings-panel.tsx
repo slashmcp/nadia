@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { Check, KeyRound, Loader2, X } from 'lucide-react'
-import type { PersonProfile } from '@/lib/person'
+import type { McpServerEntry, PersonProfile } from '@/lib/person'
 import { FACE_OPTIONS, VOICE_OPTIONS } from '@/lib/profile-options'
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error'
@@ -37,6 +37,9 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
   const [clearSimliKey, setClearSimliKey] = useState(false)
   const [clearOtariKey, setClearOtariKey] = useState(false)
   const [clearElevenlabsKey, setClearElevenlabsKey] = useState(false)
+  const [mcpServers, setMcpServers] = useState<McpServerEntry[]>([])
+  const [mcpName, setMcpName] = useState('')
+  const [mcpUrl, setMcpUrl] = useState('')
   const [saveState, setSaveState] = useState<SaveState>('idle')
   const [saveError, setSaveError] = useState('')
 
@@ -54,6 +57,9 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
     setClearSimliKey(false)
     setClearOtariKey(false)
     setClearElevenlabsKey(false)
+    setMcpServers([])
+    setMcpName('')
+    setMcpUrl('')
     void (async () => {
       try {
         const response = await fetch('/api/profile')
@@ -61,6 +67,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
         if (!response.ok || !data.profile) throw new Error(data.error || 'Settings are unavailable right now.')
         if (!cancelled) {
           setProfile(data.profile as PersonProfile)
+          setMcpServers((data.profile as PersonProfile).mcpServers ?? [])
           if (data.usage) setUsage(data.usage as ProfileUsage)
         }
       } catch (reason) {
@@ -96,6 +103,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
       faceId: profile.faceId,
       voiceId: profile.voiceId,
       charterAdditions: profile.charterAdditions,
+      mcpServers,
     }
     if (simliKeyInput.trim()) patch.simliKeyRef = simliKeyInput.trim()
     else if (clearSimliKey) patch.simliKeyRef = null
@@ -123,7 +131,18 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
       setSaveState('error')
       setSaveError(reason instanceof Error ? reason.message : 'Could not save your settings.')
     }
-  }, [profile, saveState, simliKeyInput, otariKeyInput, elevenlabsKeyInput, clearSimliKey, clearOtariKey, clearElevenlabsKey])
+  }, [profile, saveState, simliKeyInput, otariKeyInput, elevenlabsKeyInput, clearSimliKey, clearOtariKey, clearElevenlabsKey, mcpServers])
+
+  const addMcpServer = useCallback(() => {
+    const name = mcpName.trim()
+    const url = mcpUrl.trim()
+    if (!name || !url || mcpServers.length >= 16) return
+    if (mcpServers.some((server) => server.url === url)) { setMcpName(''); setMcpUrl(''); return }
+    setMcpServers((current) => [...current, { name, url, addedAt: new Date().toISOString() }])
+    setMcpName('')
+    setMcpUrl('')
+    setSaveState('idle')
+  }, [mcpName, mcpUrl, mcpServers])
 
   if (!open) return null
 
@@ -268,6 +287,52 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
               </div>
               <p className="settings-help">Your key is stored encrypted on the server and never shown again — only its last 4 digits are displayed here.</p>
               <p className="settings-help">Keys saved before today kept only a masked note — paste your key once more and it&rsquo;s stored securely this time.</p>
+            </section>
+
+            <section className="settings-section" aria-labelledby="settings-mcp-heading">
+              <h3 id="settings-mcp-heading" className="settings-section-title">MCP servers</h3>
+              <p className="settings-help">Your MCP servers, saved to your Nadia. She can list them today; calling them from chat is the next build. Remote servers only (https) — no keys in this version.</p>
+              {mcpServers.length === 0 ? (
+                <p className="settings-note">No MCP servers saved yet.</p>
+              ) : (
+                <ul className="settings-mcp-list">
+                  {mcpServers.map((server) => (
+                    <li key={server.url} className="settings-mcp-item">
+                      <span className="settings-mcp-text">
+                        <span className="settings-mcp-name">{server.name}</span>
+                        <span className="settings-mcp-url">{server.url}</span>
+                      </span>
+                      <button className="settings-link-button" type="button" onClick={() => { setMcpServers((current) => current.filter((item) => item.url !== server.url)); setSaveState('idle') }}>Remove</button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="settings-field">
+                <label className="settings-label" htmlFor="settings-mcp-name">Server name</label>
+                <input
+                  id="settings-mcp-name"
+                  className="settings-input"
+                  type="text"
+                  autoComplete="off"
+                  maxLength={40}
+                  placeholder="e.g. GitHub"
+                  value={mcpName}
+                  onChange={(event) => setMcpName(event.target.value)}
+                />
+              </div>
+              <div className="settings-field">
+                <label className="settings-label" htmlFor="settings-mcp-url">Server URL</label>
+                <input
+                  id="settings-mcp-url"
+                  className="settings-input"
+                  type="url"
+                  autoComplete="off"
+                  placeholder="https://…"
+                  value={mcpUrl}
+                  onChange={(event) => setMcpUrl(event.target.value)}
+                />
+              </div>
+              <button className="settings-link-button" type="button" disabled={!mcpName.trim() || !mcpUrl.trim() || mcpServers.length >= 16} onClick={addMcpServer}>Add server</button>
             </section>
 
             <section className="settings-section" aria-labelledby="settings-memory-heading">

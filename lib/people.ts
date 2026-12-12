@@ -83,7 +83,20 @@ function personPath(email: string, file: string): string {
 }
 
 function cloneDefaultProfile(): PersonProfile {
-  return { ...DEFAULT_PROFILE, mcpTools: [...DEFAULT_PROFILE.mcpTools] }
+  return { ...DEFAULT_PROFILE, mcpTools: [...DEFAULT_PROFILE.mcpTools], mcpServers: [...DEFAULT_PROFILE.mcpServers] }
+}
+
+function parseMcpServers(value: unknown): PersonProfile['mcpServers'] {
+  if (!Array.isArray(value)) return []
+  const servers: PersonProfile['mcpServers'] = []
+  for (const candidate of value) {
+    if (!candidate || typeof candidate !== 'object') continue
+    const item = candidate as Record<string, unknown>
+    if (typeof item.name !== 'string' || !item.name.trim() || typeof item.url !== 'string' || !item.url.trim()) continue
+    servers.push({ name: item.name.trim().slice(0, 40), url: item.url.trim().slice(0, 500), addedAt: typeof item.addedAt === 'string' ? item.addedAt : '' })
+    if (servers.length >= 16) break
+  }
+  return servers
 }
 
 function mergeProfile(value: unknown): PersonProfile {
@@ -96,6 +109,7 @@ function mergeProfile(value: unknown): PersonProfile {
     otariKeyRef: typeof stored.otariKeyRef === 'string' ? stored.otariKeyRef : null,
     elevenlabsKeyRef: typeof stored.elevenlabsKeyRef === 'string' ? stored.elevenlabsKeyRef : null,
     mcpTools: Array.isArray(stored.mcpTools) ? stored.mcpTools.filter((tool): tool is string => typeof tool === 'string') : [],
+    mcpServers: parseMcpServers(stored.mcpServers),
     charterAdditions: typeof stored.charterAdditions === 'string' ? stored.charterAdditions : '',
   }
 }

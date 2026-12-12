@@ -6,6 +6,13 @@ import { createHash } from 'node:crypto'
  * MCP tools, and their charter additions. Storage lands per person under the
  * key derived from their sign-in email; profiles never mix across people.
  */
+/** One MCP server a person has saved in Settings (remote HTTP servers only — name + URL; no credentials in v1). */
+export interface McpServerEntry {
+  name: string
+  url: string
+  addedAt: string
+}
+
 export interface PersonProfile {
   /** Simli face ID for the character this person chose. */
   faceId: string
@@ -19,6 +26,8 @@ export interface PersonProfile {
   elevenlabsKeyRef: string | null
   /** Names of the MCP tools this person has connected. */
   mcpTools: string[]
+  /** MCP servers this person has saved in Settings. */
+  mcpServers: McpServerEntry[]
   /** This person's own charter additions, layered under the charter's fences. */
   charterAdditions: string
 }
@@ -30,6 +39,7 @@ export const DEFAULT_PROFILE: PersonProfile = {
   otariKeyRef: null,
   elevenlabsKeyRef: null,
   mcpTools: [],
+  mcpServers: [],
   charterAdditions: '',
 }
 

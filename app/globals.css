@@ -132,6 +132,11 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
 .account-menu-item { display: block; width: 100%; padding: 0.55rem 0.75rem; border: 0; border-radius: 0.65rem; background: transparent; color: var(--foreground); font-size: 0.85rem; font-weight: 600; text-align: left; cursor: pointer; }
 .account-menu-item:hover { background: rgb(255 255 255 / 10%); }
 .suggestion-chip-link { display: inline-flex; align-items: center; text-decoration: none; }
+.settings-mcp-list { display: grid; gap: 0.5rem; margin: 0 0 1rem; padding: 0; list-style: none; }
+.settings-mcp-item { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.6rem 0.75rem; border: 1px solid rgb(255 255 255 / 12%); border-radius: 0.85rem; background: rgb(255 255 255 / 4%); }
+.settings-mcp-text { display: grid; min-width: 0; }
+.settings-mcp-name { font-size: 0.88rem; font-weight: 650; }
+.settings-mcp-url { overflow: hidden; font-size: 0.74rem; opacity: 0.65; text-overflow: ellipsis; white-space: nowrap; }
 .suggestion-chip-detected { border-color: rgb(72 213 162 / 65%); }
 .suggestion-chip-detected::before { content: ''; display: inline-block; width: 0.42rem; height: 0.42rem; margin-right: 0.4rem; border-radius: 50%; background: var(--primary); vertical-align: middle; }
 .cc-button { gap: 0.35rem; padding: 0.45rem 0.8rem; cursor: pointer; font-size: 0.78rem; font-weight: 650; }

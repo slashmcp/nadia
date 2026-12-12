@@ -108,6 +108,11 @@ export async function POST(request: Request) {
     const remembered = memory.trim()
     if (additions) personContext += `\n\n## This person's additions to the charter\n${additions}`
     if (remembered) personContext += `\n\n## What you remember about this person\n${remembered}`
+    if (profile.mcpServers.length) {
+      personContext += `\n\n## MCP servers this person has saved\n${profile.mcpServers.map((server) => `- ${server.name} — ${server.url}`).join('\n')}\nThese are saved in their Settings. If they ask which MCP servers they have, list exactly these. Tool calling from chat is not wired yet: if they ask you to use one of these servers, say so plainly instead of pretending, and offer what you can do.`
+    } else {
+      personContext += `\n\nThis person has no MCP servers saved. If they ask about MCP servers, tell them they can add one in Settings, under MCP servers.`
+    }
     personContext += MEMORY_INSTRUCTIONS
   }
 

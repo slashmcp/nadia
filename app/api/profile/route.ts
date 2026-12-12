@@ -259,6 +259,28 @@ export async function PUT(request: Request) {
     }
     next.mcpTools = [...fields.mcpTools]
   }
+  if ('mcpServers' in fields) {
+    if (!Array.isArray(fields.mcpServers) || fields.mcpServers.length > 16) return badRequest('MCP servers must be a list of up to 16 servers.')
+    const servers: PersonProfile['mcpServers'] = []
+    const seen = new Set<string>()
+    for (const candidate of fields.mcpServers) {
+      if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return badRequest('Each MCP server needs a name and a URL.')
+      const item = candidate as Record<string, unknown>
+      const name = typeof item.name === 'string' ? item.name.trim() : ''
+      const url = typeof item.url === 'string' ? item.url.trim() : ''
+      if (!name || name.length > 40) return badRequest('Each MCP server needs a name of 40 characters or fewer.')
+      if (!url || url.length > 500) return badRequest('Each MCP server needs a URL.')
+      let parsed: URL
+      try { parsed = new URL(url) } catch { return badRequest('One of the MCP server URLs is not valid.') }
+      const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'
+      if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocal)) return badRequest('MCP server URLs must be https (http is allowed only for localhost).')
+      if (seen.has(parsed.toString())) continue
+      seen.add(parsed.toString())
+      servers.push({ name, url: parsed.toString(), addedAt: typeof item.addedAt === 'string' && item.addedAt ? item.addedAt : new Date().toISOString() })
+    }
+    next.mcpServers = servers
+    next.mcpTools = servers.map((server) => server.name)
+  }
   if ('charterAdditions' in fields) {
     if (typeof fields.charterAdditions !== 'string' || fields.charterAdditions.length > MAX_CHARTER_LENGTH) {
       return badRequest(`Charter additions must be text under ${MAX_CHARTER_LENGTH} characters.`)
