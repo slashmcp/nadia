@@ -10,7 +10,31 @@ type Status = 'Connecting' | 'Ready' | 'Offline'
 type Message = { role: 'user' | 'assistant'; content: string }
 type MemoryProposalState = { text: string; state: 'pending' | 'saving' | 'saved' | 'error' }
 
-const suggestions = ['Sell me Glazyr', 'Who are you?']
+type Suggestion = { label: string; message: string; os?: 'windows' | 'linux' | 'ios' }
+
+const baseSuggestions: Suggestion[] = [
+  { label: 'Sell me Glazyr', message: 'Sell me Glazyr' },
+  { label: 'Who are you?', message: 'Who are you?' },
+]
+
+// One tap and Nadia walks the visitor through installing Glazyr on
+// THEIR system — the front door's whole job, as a button.
+const osSuggestions: Suggestion[] = [
+  { label: 'Windows', message: "I'm on Windows — walk me through installing Glazyr, step by step.", os: 'windows' },
+  { label: 'Linux', message: "I'm on Linux — walk me through installing Glazyr, step by step.", os: 'linux' },
+  { label: 'iOS', message: "I'm on iOS — how does Glazyr work for me?", os: 'ios' },
+]
+
+function detectVisitorOs(): 'windows' | 'linux' | 'ios' | null {
+  if (typeof navigator === 'undefined') return null
+  const ua = navigator.userAgent
+  if (/iPhone|iPad|iPod/i.test(ua)) return 'ios'
+  if (/Android/i.test(ua)) return null
+  if (/Windows/i.test(ua)) return 'windows'
+  if (/Linux/i.test(ua)) return 'linux'
+  return null
+}
+
 const initialGreeting = "Hi, I'm Nadia. Ask me anything — or tap a choice below."
 
 function CaptionText({ text }: { text: string }) {
@@ -87,8 +111,40 @@ export function NadiaStage() {
   const [faceNotice, setFaceNotice] = useState('')
   const [memoryProposal, setMemoryProposal] = useState<MemoryProposalState | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false)
+  const [avatarBroken, setAvatarBroken] = useState(false)
+  const [visitorOs, setVisitorOs] = useState<'windows' | 'linux' | 'ios' | null>(null)
+  const accountMenuRef = useRef<HTMLDivElement | null>(null)
   const { data: session } = useSession()
-  const firstName = session?.user?.name?.split(' ')[0]
+
+  useEffect(() => { setVisitorOs(detectVisitorOs()) }, [])
+
+  useEffect(() => {
+    if (!accountMenuOpen) return
+    const onPointerDown = (event: PointerEvent) => {
+      if (accountMenuRef.current && !accountMenuRef.current.contains(event.target as Node)) setAccountMenuOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') setAccountMenuOpen(false) }
+    window.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [accountMenuOpen])
+
+  const orderedSuggestions: Suggestion[] = [
+    ...baseSuggestions,
+    ...(visitorOs
+      ? [...osSuggestions.filter((suggestion) => suggestion.os === visitorOs), ...osSuggestions.filter((suggestion) => suggestion.os !== visitorOs)]
+      : osSuggestions),
+  ]
+  const avatarInitials = (session?.user?.name || session?.user?.email || '?')
+    .split(/\s+/)
+    .map((part) => part.charAt(0))
+    .slice(0, 2)
+    .join('')
+    .toUpperCase()
 
   const changeStatus = useCallback((next: Status) => {
     statusRef.current = next
@@ -385,11 +441,21 @@ export function NadiaStage() {
         </div>
         <div className="header-actions">
           {session?.user ? (
-            <>
-              {firstName && <span className="account-name">{firstName}</span>}
-              <button className="account-button" type="button" onClick={() => setSettingsOpen(true)}>Settings</button>
-              <button className="account-button" type="button" onClick={() => void signOut()}>Sign out</button>
-            </>
+            <div className="account-menu-wrap" ref={accountMenuRef}>
+              <button className="account-avatar-button" type="button" onClick={() => setAccountMenuOpen((value) => !value)} aria-haspopup="menu" aria-expanded={accountMenuOpen} aria-label="Your account">
+                {session.user.image && !avatarBroken ? (
+                  <img className="account-avatar" src={session.user.image} alt="" referrerPolicy="no-referrer" onError={() => setAvatarBroken(true)} />
+                ) : (
+                  <span className="account-avatar-fallback" aria-hidden="true">{avatarInitials}</span>
+                )}
+              </button>
+              {accountMenuOpen && (
+                <div className="account-menu" role="menu">
+                  <button className="account-menu-item" type="button" role="menuitem" onClick={() => { setAccountMenuOpen(false); setSettingsOpen(true) }}>Settings</button>
+                  <button className="account-menu-item" type="button" role="menuitem" onClick={() => { setAccountMenuOpen(false); void signOut() }}>Sign out</button>
+                </div>
+              )}
+            </div>
           ) : (
             <button className="account-button" type="button" onClick={() => void signIn('google')}>Sign in</button>
           )}
@@ -424,7 +490,7 @@ export function NadiaStage() {
         )}
         <div className="conversation-controls">
           <div className="suggestions" aria-label="Suggested questions">
-            {suggestions.map((suggestion) => <button key={suggestion} type="button" className="suggestion-chip" disabled={isThinking} onClick={() => void sendMessage(suggestion)}>{suggestion}</button>)}
+            {orderedSuggestions.map((suggestion) => <button key={suggestion.label} type="button" className={`suggestion-chip ${suggestion.os && suggestion.os === visitorOs ? 'suggestion-chip-detected' : ''}`} disabled={isThinking} onClick={() => void sendMessage(suggestion.message)}>{suggestion.label}</button>)}
           </div>
           <div className="voice-controls">
             <div className={`voice-bars ${isThinking ? 'bars-thinking' : ''} ${isSpeaking ? 'bars-speaking' : ''}`} role="img" aria-label={isListening ? 'Listening to your voice' : isThinking ? 'Nadia is thinking' : isSpeaking ? 'Nadia is speaking' : 'Voice activity indicator'}>
