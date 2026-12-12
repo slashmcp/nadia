@@ -188,7 +188,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                 <label className="settings-label" htmlFor="settings-simli-key">
                   <KeyRound aria-hidden="true" /> Your Simli key
                 </label>
-                <p className="settings-help">Your own Simli key means your face never waits on anyone else&rsquo;s. We&rsquo;ll know it works the first time your face starts.</p>
+                <p className="settings-help">Your own Simli key means your face never waits on anyone else&rsquo;s. We&rsquo;ll know it works the first time your face starts. Don&rsquo;t have one? <a className="settings-key-link" href="https://app.simli.com" target="_blank" rel="noreferrer">Get it from your Simli dashboard</a> — it&rsquo;s under your profile&rsquo;s API key section.</p>
                 <input
                   id="settings-simli-key"
                   className="settings-input"
@@ -212,7 +212,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                 <label className="settings-label" htmlFor="settings-otari-key">
                   <KeyRound aria-hidden="true" /> Your Otari key
                 </label>
-                <p className="settings-help">After your free tier, Nadia runs on your Otari key.</p>
+                <p className="settings-help">After your free tier, Nadia runs on your Otari key. Don&rsquo;t have one? <a className="settings-key-link" href="https://otari.ai" target="_blank" rel="noreferrer">Create it at otari.ai</a> — sign in, open the API Keys tab, and click Generate.</p>
                 <input
                   id="settings-otari-key"
                   className="settings-input"

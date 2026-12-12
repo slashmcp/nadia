@@ -245,6 +245,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
 .settings-key-state { color: rgb(245 247 246 / 62%); font-size: 0.74rem; }
 .settings-link-button { border: 0; background: transparent; color: var(--primary); font-size: 0.76rem; font-weight: 650; cursor: pointer; padding: 0; }
 .settings-link-button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.settings-key-link { color: var(--primary); font-weight: 650; text-decoration: underline; text-underline-offset: 3px; }
 .settings-note { margin: 0; color: rgb(245 247 246 / 76%); font-size: 0.84rem; line-height: 1.55; }
 .settings-note-error { margin: 0.4rem 1.35rem; color: #ffb4a2; }
 .settings-loading { display: flex; align-items: center; gap: 0.55rem; margin: 0.4rem 1.35rem; }
