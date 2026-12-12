@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { getCharter } from '@/lib/charter'
+import { ensurePersonHome, getPersonCharterAdditions, getPersonHome, getPersonMemory } from '@/lib/people'
 
 export const runtime = 'nodejs'
 
@@ -32,6 +33,24 @@ export async function POST(request: Request) {
   let charter: string
   try { charter = getCharter() } catch { return NextResponse.json({ error: 'Nadia’s chat service is not configured.' }, { status: 503 }) }
 
+  // Signed-in visitors get their per-person context: their charter
+  // additions and what Nadia remembers about them. Anonymous visitors
+  // (and everyone, until the Blob store is provisioned) get neither.
+  const email = session?.user?.email ?? ''
+  let personContext = ''
+  if (email) {
+    await ensurePersonHome(email)
+    const [profile, memory, charterAdditionsFile] = await Promise.all([
+      getPersonHome(email),
+      getPersonMemory(email),
+      getPersonCharterAdditions(email),
+    ])
+    const additions = (charterAdditionsFile || profile.charterAdditions).trim()
+    const remembered = memory.trim()
+    if (additions) personContext += `\n\n## This person's additions to the charter\n${additions}`
+    if (remembered) personContext += `\n\n## What you remember about this person\n${remembered}`
+  }
+
   try {
     const endpoint = `${baseUrl.replace(/\/+$/, '')}/chat/completions`
     const upstream = await fetch(endpoint, {
@@ -39,7 +58,7 @@ export async function POST(request: Request) {
       headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
       body: JSON.stringify({
         model: 'google/gemini-2.5-flash',
-        messages: [{ role: 'system', content: charter + identityNote }, ...messages],
+        messages: [{ role: 'system', content: charter + identityNote + personContext }, ...messages],
         temperature: 0.65,
         max_tokens: 220,
       }),

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowUp, Captions, Mic, MicOff, Volume2 } from 'lucide-react'
 import { LogLevel, SimliClient } from 'simli-client'
 import { signIn, signOut, useSession } from 'next-auth/react'
+import { SettingsPanel } from './settings-panel'
 
 type Status = 'Connecting' | 'Ready' | 'Offline'
 type Message = { role: 'user' | 'assistant'; content: string }
@@ -80,6 +81,7 @@ export function NadiaStage() {
   const [input, setInput] = useState('')
   const [messages, setMessages] = useState<Message[]>([])
   const [error, setError] = useState('')
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const { data: session } = useSession()
   const firstName = session?.user?.name?.split(' ')[0]
 
@@ -330,6 +332,7 @@ export function NadiaStage() {
           {session?.user ? (
             <>
               {firstName && <span className="account-name">{firstName}</span>}
+              <button className="account-button" type="button" onClick={() => setSettingsOpen(true)}>Settings</button>
               <button className="account-button" type="button" onClick={() => void signOut()}>Sign out</button>
             </>
           ) : (
@@ -381,6 +384,7 @@ export function NadiaStage() {
           </form>
         </div>
       </section>
+      {session?.user && <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />}
     </main>
   )
 }
