@@ -1,0 +1,373 @@
+'use client'
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { ArrowUp, Captions, Mic, MicOff, Volume2 } from 'lucide-react'
+import { LogLevel, SimliClient } from 'simli-client'
+
+type Status = 'Connecting' | 'Ready' | 'Offline'
+type Message = { role: 'user' | 'assistant'; content: string }
+
+const suggestions = ['Sell me Glazyr', 'How do you make money?', 'Who are you?']
+const initialGreeting = "Hi, I'm Nadia. Ask me anything — or tap a choice below."
+
+function CaptionText({ text }: { text: string }) {
+  const pieces = text.split(/(\[[^\]]+\]\(https:\/\/[^\s)]+\))/g)
+  return <>
+    {pieces.map((piece, index) => {
+      const link = piece.match(/^\[([^\]]+)\]\((https:\/\/[^\s)]+)\)$/)
+      return link
+        ? <a key={index} href={link[2]} target="_blank" rel="noreferrer">{link[1]}</a>
+        : <span key={index}>{piece}</span>
+    })}
+  </>
+}
+
+function pcmToWav(pcm: ArrayBuffer) {
+  const samples = new Uint8Array(pcm)
+  const header = new ArrayBuffer(44)
+  const view = new DataView(header)
+  const write = (offset: number, value: string) => [...value].forEach((char, index) => view.setUint8(offset + index, char.charCodeAt(0)))
+  write(0, 'RIFF')
+  view.setUint32(4, 36 + samples.length, true)
+  write(8, 'WAVE')
+  write(12, 'fmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)
+  view.setUint16(22, 1, true)
+  view.setUint32(24, 16000, true)
+  view.setUint32(28, 32000, true)
+  view.setUint16(32, 2, true)
+  view.setUint16(34, 16, true)
+  write(36, 'data')
+  view.setUint32(40, samples.length, true)
+  return new Blob([header, samples], { type: 'audio/wav' })
+}
+
+function meterValues(buffer: ArrayBuffer) {
+  const samples = new Int16Array(buffer)
+  const count = 9
+  const stride = Math.max(1, Math.floor(samples.length / count))
+  return Array.from({ length: count }, (_, index) => {
+    let energy = 0
+    const end = Math.min(samples.length, (index + 1) * stride)
+    for (let sample = index * stride; sample < end; sample += 1) energy += (samples[sample] / 32768) ** 2
+    return Math.max(0.12, Math.min(1, Math.sqrt(energy / Math.max(1, end - index * stride)) * 3.5))
+  })
+}
+
+export function NadiaStage() {
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const simliAudioRef = useRef<HTMLAudioElement>(null)
+  const simliRef = useRef<SimliClient | null>(null)
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null)
+  const chunksRef = useRef<Blob[]>([])
+  const streamRef = useRef<MediaStream | null>(null)
+  const audioContextRef = useRef<AudioContext | null>(null)
+  const playingSourceRef = useRef<AudioBufferSourceNode | null>(null)
+  const statusRef = useRef<Status>('Connecting')
+  const timersRef = useRef<ReturnType<typeof setTimeout>[]>([])
+  const greetingSentRef = useRef(false)
+  const videoReadyRef = useRef(false)
+  const [status, setStatus] = useState<Status>('Connecting')
+  const [faceOnline, setFaceOnline] = useState(false)
+  const [captionsOn, setCaptionsOn] = useState(false)
+  const [caption, setCaption] = useState('')
+  const [isListening, setIsListening] = useState(false)
+  const [isThinking, setIsThinking] = useState(false)
+  const [isSpeaking, setIsSpeaking] = useState(false)
+  const [bars, setBars] = useState<number[]>(Array(9).fill(0.18))
+  const [input, setInput] = useState('')
+  const [messages, setMessages] = useState<Message[]>([])
+  const [error, setError] = useState('')
+
+  const changeStatus = useCallback((next: Status) => {
+    statusRef.current = next
+    setStatus(next)
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    const isOffline = () => statusRef.current === 'Offline'
+    const markOffline = () => {
+      if (cancelled || statusRef.current !== 'Connecting') return
+      changeStatus('Offline')
+      setFaceOnline(false)
+      void simliRef.current?.stop().catch(() => undefined)
+      simliRef.current = null
+    }
+    const deadline = setTimeout(markOffline, 9500)
+    const setup = async () => {
+      try {
+        const tokenResponse = await fetch('/api/face-session', { method: 'POST' })
+        if (!tokenResponse.ok) throw new Error('Face session unavailable')
+        const { session_token: token } = await tokenResponse.json()
+        if (!token || cancelled || isOffline()) return
+        if (!videoRef.current || !simliAudioRef.current) throw new Error('Video output unavailable')
+        const client = new SimliClient(token, videoRef.current, simliAudioRef.current, null, LogLevel.ERROR)
+        simliRef.current = client
+        client.on('silent', () => {
+          setIsSpeaking(false)
+          setBars(Array(9).fill(0.14))
+        })
+        client.on('error', markOffline)
+        client.on('startup_error', (message) => {
+          if (/failed/i.test(message)) markOffline()
+        })
+        await client.start()
+        if (cancelled || isOffline()) {
+          await client.stop().catch(() => undefined)
+          return
+        }
+        videoReadyRef.current = true
+        setFaceOnline(true)
+        changeStatus('Ready')
+        clearTimeout(deadline)
+      } catch {
+        markOffline()
+      }
+    }
+    void setup()
+    return () => {
+      cancelled = true
+      clearTimeout(deadline)
+      timersRef.current.forEach(clearTimeout)
+      void simliRef.current?.stop().catch(() => undefined)
+      simliRef.current = null
+      streamRef.current?.getTracks().forEach((track) => track.stop())
+      playingSourceRef.current?.stop()
+      void audioContextRef.current?.close()
+    }
+  }, [changeStatus])
+
+  const playPcmFallback = useCallback(async (pcm: ArrayBuffer) => {
+    const context = audioContextRef.current ?? new AudioContext({ sampleRate: 16000 })
+    audioContextRef.current = context
+    await context.resume()
+    const int16 = new Int16Array(pcm)
+    const audioBuffer = context.createBuffer(1, int16.length, 16000)
+    const channel = audioBuffer.getChannelData(0)
+    for (let index = 0; index < int16.length; index += 1) channel[index] = int16[index] / 32768
+    const source = context.createBufferSource()
+    source.buffer = audioBuffer
+    source.connect(context.destination)
+    playingSourceRef.current = source
+    source.start()
+    source.onended = () => {
+      setIsSpeaking(false)
+      setBars(Array(9).fill(0.14))
+    }
+    const samples = new Int16Array(pcm)
+    const step = Math.max(1, Math.floor(samples.length / 9))
+    setBars(Array.from({ length: 9 }, (_, index) => {
+      const start = index * step
+      const stop = Math.min(samples.length, start + step)
+      let energy = 0
+      for (let sample = start; sample < stop; sample += 1) energy += (samples[sample] / 32768) ** 2
+      return Math.min(1, Math.max(0.18, Math.sqrt(energy / Math.max(1, stop - start)) * 3.5))
+    }))
+  }, [])
+
+  const speak = useCallback(async (text: string) => {
+    setCaption(text)
+    setIsThinking(true)
+    try {
+      const response = await fetch('/api/speak', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text }),
+      })
+      if (!response.ok) throw new Error('Speech is unavailable right now.')
+      const pcm = await response.arrayBuffer()
+      setIsThinking(false)
+      setIsSpeaking(true)
+      if (statusRef.current === 'Ready' && simliRef.current && videoReadyRef.current) {
+        simliRef.current.ClearBuffer()
+        const bytes = new Uint8Array(pcm)
+        const chunkSize = 6400
+        for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+          const chunk = bytes.slice(offset, Math.min(offset + chunkSize, bytes.length))
+          simliRef.current.sendAudioData(chunk)
+          setBars(meterValues(chunk.buffer))
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, (chunk.length / 32000) * 1000)
+            timersRef.current.push(timer)
+          })
+        }
+        const timer = setTimeout(() => {
+          setIsSpeaking(false)
+          setBars(Array(9).fill(0.14))
+        }, 600)
+        timersRef.current.push(timer)
+      } else {
+        await playPcmFallback(pcm)
+      }
+    } catch {
+      setIsThinking(false)
+      setIsSpeaking(false)
+      setBars(Array(9).fill(0.14))
+      setError('I can’t play a reply just now. You can still read it in captions.')
+    }
+  }, [playPcmFallback])
+
+  const sendMessage = useCallback(async (text: string) => {
+    const trimmed = text.trim().slice(0, 2000)
+    if (!trimmed || isThinking) return
+    setError('')
+    setInput('')
+    const nextMessages: Message[] = [...messages, { role: 'user', content: trimmed }]
+    setMessages(nextMessages)
+    setCaption('')
+    setIsThinking(true)
+    try {
+      const response = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ messages: nextMessages.slice(-8) }),
+      })
+      const data = await response.json()
+      if (!response.ok || typeof data.reply !== 'string') throw new Error(data.error || 'Nadia is unavailable right now.')
+      setMessages((current) => [...current, { role: 'assistant', content: data.reply }])
+      await speak(data.reply)
+    } catch (reason) {
+      setIsThinking(false)
+      setError(reason instanceof Error ? reason.message : 'I couldn’t send that just now.')
+    }
+  }, [isThinking, messages, speak])
+
+  useEffect(() => {
+    if ((status === 'Ready' || status === 'Offline') && !greetingSentRef.current) {
+      greetingSentRef.current = true
+      void speak(initialGreeting)
+    }
+  }, [status, speak])
+
+  const startRecording = useCallback(async () => {
+    if (isListening || isThinking) return
+    setError('')
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      streamRef.current = stream
+      const context = audioContextRef.current ?? new AudioContext()
+      audioContextRef.current = context
+      await context.resume()
+      const source = context.createMediaStreamSource(stream)
+      const analyser = context.createAnalyser()
+      analyser.fftSize = 256
+      source.connect(analyser)
+      const levels = new Uint8Array(analyser.frequencyBinCount)
+      let frame = 0
+      const measure = () => {
+        analyser.getByteFrequencyData(levels)
+        const average = levels.reduce((sum, value) => sum + value, 0) / levels.length / 255
+        setBars(Array.from({ length: 9 }, (_, index) => {
+          const bucket = Math.floor(index * levels.length / 9)
+          return Math.max(0.12, Math.min(1, levels[bucket] / 140 + average * 0.45))
+        }))
+        if (mediaRecorderRef.current?.state === 'recording') frame = requestAnimationFrame(measure)
+      }
+      const recorder = new MediaRecorder(stream)
+      chunksRef.current = []
+      recorder.ondataavailable = (event) => { if (event.data.size) chunksRef.current.push(event.data) }
+      recorder.onstop = async () => {
+        cancelAnimationFrame(frame)
+        stream.getTracks().forEach((track) => track.stop())
+        streamRef.current = null
+        setIsListening(false)
+        setBars(Array(9).fill(0.14))
+        if (!chunksRef.current.length) return
+        setIsThinking(true)
+        try {
+          const form = new FormData()
+          form.append('audio', new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' }), 'voice.webm')
+          const result = await fetch('/api/transcribe', { method: 'POST', body: form })
+          const data = await result.json()
+          if (!result.ok || !data.text) throw new Error(data.error || 'I couldn’t hear that clearly.')
+          setIsThinking(false)
+          await sendMessage(data.text)
+        } catch (reason) {
+          setIsThinking(false)
+          setError(reason instanceof Error ? reason.message : 'Voice input is unavailable right now.')
+        }
+      }
+      recorder.start(250)
+      mediaRecorderRef.current = recorder
+      setIsListening(true)
+      frame = requestAnimationFrame(measure)
+    } catch {
+      setError('Allow microphone access to talk with Nadia.')
+      setIsListening(false)
+    }
+  }, [isListening, isThinking, sendMessage])
+
+  const stopRecording = useCallback(() => {
+    if (mediaRecorderRef.current?.state === 'recording') mediaRecorderRef.current.stop()
+  }, [])
+
+  const submitText = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    void sendMessage(input)
+  }
+
+  const visibleCaption = caption || (messages.at(-1)?.role === 'assistant' ? messages.at(-1)?.content || '' : '')
+
+  return (
+    <main className="nadia-stage">
+      <div className="stage-photo" aria-hidden="true" />
+      <video ref={videoRef} className={`stage-video ${faceOnline ? 'is-visible' : ''}`} autoPlay playsInline muted aria-hidden="true" tabIndex={-1} />
+      <audio ref={simliAudioRef} autoPlay playsInline className="sr-only" />
+      {status === 'Offline' && <div className="offline-notice" role="status">Face unavailable — chat and voice are ready.</div>}
+      <header className="stage-header">
+        <div className="identity-pill">
+          <span className="brand-mark" aria-hidden="true">Л</span>
+          <span className="identity-name">Nadia</span>
+          <span className={`status-dot status-${status.toLowerCase()}`} />
+          <span className="status-label">{status}</span>
+        </div>
+        <button className={`cc-button ${captionsOn ? 'cc-active' : ''}`} type="button" onClick={() => setCaptionsOn((value) => !value)} aria-pressed={captionsOn} aria-label={captionsOn ? 'Turn captions off' : 'Turn captions on'}>
+          <Captions aria-hidden="true" />
+          <span>CC</span>
+        </button>
+      </header>
+
+      <section className="stage-content" aria-label="Conversation with Nadia">
+        {captionsOn && visibleCaption && <div className="caption-box" aria-live="polite" aria-atomic="true"><CaptionText text={visibleCaption} /></div>}
+        {error && <div className="error-note" role="status">{error}</div>}
+        <div className="conversation-controls">
+          <div className="suggestions" aria-label="Suggested questions">
+            {suggestions.map((suggestion) => <button key={suggestion} type="button" className="suggestion-chip" disabled={isThinking} onClick={() => void sendMessage(suggestion)}>{suggestion}</button>)}
+          </div>
+          <div className="voice-controls">
+            <div className={`voice-bars ${isThinking ? 'bars-thinking' : ''} ${isSpeaking ? 'bars-speaking' : ''}`} role="img" aria-label={isListening ? 'Listening to your voice' : isThinking ? 'Nadia is thinking' : isSpeaking ? 'Nadia is speaking' : 'Voice activity indicator'}>
+              {bars.map((level, index) => <span key={index} style={{ '--bar-level': level, '--bar-index': index } as React.CSSProperties} />)}
+            </div>
+            <button
+              type="button"
+              className={`mic-button ${isListening ? 'mic-listening' : ''}`}
+              aria-label={isListening ? 'Release to send your voice message' : 'Press and hold to talk'}
+              aria-pressed={isListening}
+              disabled={isThinking}
+              onPointerDown={(event) => {
+                event.preventDefault()
+                if (event.button === 0) void startRecording()
+              }}
+              onPointerUp={stopRecording}
+              onPointerLeave={stopRecording}
+              onPointerCancel={stopRecording}
+              onKeyDown={(event) => { if ((event.key === ' ' || event.key === 'Enter') && !event.repeat) { event.preventDefault(); void startRecording() } }}
+              onKeyUp={(event) => { if (event.key === ' ' || event.key === 'Enter') { event.preventDefault(); stopRecording() } }}
+            >
+              {isListening ? <MicOff aria-hidden="true" /> : <Mic aria-hidden="true" />}
+            </button>
+            <span className="voice-hint" aria-live="polite">{isListening ? 'Listening' : isThinking ? 'Thinking' : isSpeaking ? 'Speaking' : 'Hold to talk'}</span>
+            {isSpeaking && <Volume2 className="speaking-icon" aria-hidden="true" />}
+          </div>
+          <form className="text-composer" onSubmit={submitText}>
+            <label className="sr-only" htmlFor="nadia-question">Ask Nadia anything</label>
+            <input id="nadia-question" value={input} onChange={(event) => setInput(event.target.value)} placeholder="Ask Nadia anything..." maxLength={2000} disabled={isThinking} />
+            <button type="submit" disabled={!input.trim() || isThinking} aria-label="Send message"><ArrowUp aria-hidden="true" /></button>
+          </form>
+        </div>
+      </section>
+    </main>
+  )
+}
