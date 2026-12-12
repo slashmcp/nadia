@@ -125,15 +125,17 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
   align-self: center;
   width: min(100%, 43rem);
   margin: 0 0 1.15rem;
-  padding: 0.95rem 1.1rem;
-  border: 1px solid rgb(255 255 255 / 13%);
-  border-radius: 1.1rem;
-  background: rgb(9 13 14 / 76%);
+  padding: 1.05rem 1.2rem;
+  border: 1px solid rgb(255 255 255 / 24%);
+  border-radius: 1.4rem;
+  background: linear-gradient(155deg, rgb(38 32 28 / 42%) 0%, rgb(12 14 15 / 52%) 100%);
+  box-shadow: 0 18px 50px rgb(0 0 0 / 35%), inset 0 1px 0 rgb(255 255 255 / 20%), inset 0 -1px 0 rgb(255 255 255 / 6%);
   color: var(--foreground);
   font-size: clamp(0.92rem, 2.2vw, 1.08rem);
   line-height: 1.55;
   text-wrap: pretty;
-  backdrop-filter: blur(18px);
+  backdrop-filter: blur(22px) saturate(1.35);
+  -webkit-backdrop-filter: blur(22px) saturate(1.35);
   pointer-events: auto;
 }
 .caption-box a { color: var(--primary); text-decoration: underline; text-underline-offset: 3px; }

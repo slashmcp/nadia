@@ -7,7 +7,7 @@ import { LogLevel, SimliClient } from 'simli-client'
 type Status = 'Connecting' | 'Ready' | 'Offline'
 type Message = { role: 'user' | 'assistant'; content: string }
 
-const suggestions = ['Sell me Glazyr', 'How do you make money?', 'Who are you?']
+const suggestions = ['Sell me Glazyr', 'Who are you?']
 const initialGreeting = "Hi, I'm Nadia. Ask me anything — or tap a choice below."
 
 function CaptionText({ text }: { text: string }) {
