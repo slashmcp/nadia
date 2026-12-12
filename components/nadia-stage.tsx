@@ -8,6 +8,7 @@ import { SettingsPanel } from './settings-panel'
 
 type Status = 'Connecting' | 'Ready' | 'Offline'
 type Message = { role: 'user' | 'assistant'; content: string }
+type ReplyChoice = { label: string; message?: string; url?: string }
 type MemoryProposalState = { text: string; state: 'pending' | 'saving' | 'saved' | 'error' }
 
 type Suggestion = { label: string; message: string; os?: 'windows' | 'linux' | 'ios' }
@@ -109,6 +110,7 @@ export function NadiaStage() {
   const [notice, setNotice] = useState('')
   const [faceNotice, setFaceNotice] = useState('')
   const [memoryProposal, setMemoryProposal] = useState<MemoryProposalState | null>(null)
+  const [replyChoices, setReplyChoices] = useState<ReplyChoice[]>([])
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const [avatarBroken, setAvatarBroken] = useState(false)
@@ -287,6 +289,7 @@ export function NadiaStage() {
     setError('')
     setInput('')
     setMemoryProposal(null)
+    setReplyChoices([])
     const nextMessages: Message[] = [...messages, { role: 'user', content: trimmed }]
     setMessages(nextMessages)
     setCaption('')
@@ -311,6 +314,18 @@ export function NadiaStage() {
       setMessages((current) => [...current, { role: 'assistant', content: data.reply }])
       if (typeof data.memoryProposal === 'string' && data.memoryProposal) {
         setMemoryProposal({ text: data.memoryProposal, state: 'pending' })
+      }
+      if (Array.isArray(data.choices)) {
+        const parsed: ReplyChoice[] = []
+        for (const candidate of data.choices as unknown[]) {
+          if (!candidate || typeof candidate !== 'object') continue
+          const item = candidate as Record<string, unknown>
+          if (typeof item.label !== 'string' || !item.label) continue
+          if (typeof item.url === 'string' && item.url.startsWith('https://')) parsed.push({ label: item.label, url: item.url })
+          else parsed.push({ label: item.label, message: typeof item.message === 'string' && item.message ? item.message : item.label })
+          if (parsed.length >= 4) break
+        }
+        setReplyChoices(parsed)
       }
       const houseLeft = (data.tier as { houseRepliesLeft?: unknown } | undefined)?.houseRepliesLeft
       if (typeof houseLeft === 'number' && houseLeft <= 20 && !tierNoticeShownRef.current) {
@@ -489,7 +504,11 @@ export function NadiaStage() {
         )}
         <div className="conversation-controls">
           <div className="suggestions" aria-label="Suggested questions">
-            {orderedSuggestions.map((suggestion) => <button key={suggestion.label} type="button" className={`suggestion-chip ${suggestion.os && suggestion.os === visitorOs ? 'suggestion-chip-detected' : ''}`} disabled={isThinking} onClick={() => void sendMessage(suggestion.message)}>{suggestion.label}</button>)}
+            {replyChoices.length > 0
+              ? replyChoices.map((choice) => choice.url
+                ? <a key={choice.label} className="suggestion-chip suggestion-chip-link" href={choice.url} target="_blank" rel="noreferrer">{choice.label}</a>
+                : <button key={choice.label} type="button" className="suggestion-chip" disabled={isThinking} onClick={() => void sendMessage(choice.message ?? choice.label)}>{choice.label}</button>)
+              : orderedSuggestions.map((suggestion) => <button key={suggestion.label} type="button" className={`suggestion-chip ${suggestion.os && suggestion.os === visitorOs ? 'suggestion-chip-detected' : ''}`} disabled={isThinking} onClick={() => void sendMessage(suggestion.message)}>{suggestion.label}</button>)}
           </div>
           <div className="voice-controls">
             <div className={`voice-bars ${isThinking ? 'bars-thinking' : ''} ${isSpeaking ? 'bars-speaking' : ''}`} role="img" aria-label={isListening ? 'Listening to your voice' : isThinking ? 'Nadia is thinking' : isSpeaking ? 'Nadia is speaking' : 'Voice activity indicator'}>

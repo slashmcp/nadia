@@ -1,3 +1,4 @@
+@import url('https://fonts.googleapis.com/css2?family=Russo+One&display=swap');
 @import 'tailwindcss';
 @import 'tw-animate-css';
 @import 'shadcn/tailwind.css';
@@ -111,8 +112,8 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
   pointer-events: auto;
 }
 .identity-pill { gap: 0.55rem; padding: 0.45rem 0.85rem 0.45rem 0.5rem; }
-.brand-mark { display: grid; width: 1.8rem; height: 1.8rem; place-items: center; border-radius: 50%; background: var(--primary); color: var(--primary-foreground); font-family: Georgia, serif; font-size: 1.02rem; font-weight: 700; }
-.identity-name { font-size: 0.9rem; font-weight: 600; letter-spacing: 0.01em; }
+.brand-mark { display: grid; width: 1.8rem; height: 1.8rem; place-items: center; border-radius: 50%; background: var(--primary); color: var(--primary-foreground); font-family: 'Russo One', sans-serif; font-size: 1.02rem; font-weight: 400; }
+.identity-name { font-family: 'Russo One', sans-serif; font-size: 0.92rem; font-weight: 400; letter-spacing: 0.04em; }
 .status-label { color: rgb(245 247 246 / 77%); font-size: 0.75rem; }
 .status-dot { width: 0.42rem; height: 0.42rem; border-radius: 50%; background: #aab3b0; }
 .status-ready { background: var(--primary); box-shadow: 0 0 10px rgb(72 213 162 / 50%); }
@@ -130,6 +131,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
 .account-menu { position: absolute; top: calc(100% + 0.5rem); right: 0; z-index: 30; min-width: 10rem; padding: 0.35rem; border: 1px solid rgb(255 255 255 / 16%); border-radius: 1rem; background: rgb(12 16 17 / 82%); box-shadow: 0 18px 40px rgb(0 0 0 / 35%); backdrop-filter: blur(20px); }
 .account-menu-item { display: block; width: 100%; padding: 0.55rem 0.75rem; border: 0; border-radius: 0.65rem; background: transparent; color: var(--foreground); font-size: 0.85rem; font-weight: 600; text-align: left; cursor: pointer; }
 .account-menu-item:hover { background: rgb(255 255 255 / 10%); }
+.suggestion-chip-link { display: inline-flex; align-items: center; text-decoration: none; }
 .suggestion-chip-detected { border-color: rgb(72 213 162 / 65%); }
 .suggestion-chip-detected::before { content: ''; display: inline-block; width: 0.42rem; height: 0.42rem; margin-right: 0.4rem; border-radius: 50%; background: var(--primary); vertical-align: middle; }
 .cc-button { gap: 0.35rem; padding: 0.45rem 0.8rem; cursor: pointer; font-size: 0.78rem; font-weight: 650; }
@@ -164,7 +166,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
 .memory-proposal-actions button:hover:not(:disabled) { border-color: rgb(255 255 255 / 44%); background: rgb(13 16 17 / 78%); }
 .memory-proposal-actions button:disabled { cursor: wait; opacity: 0.62; }
 .conversation-controls { display: flex; flex-direction: column; align-items: center; gap: 0.85rem; pointer-events: auto; }
-.suggestions { display: flex; width: 100%; justify-content: center; gap: 0.55rem; overflow-x: auto; padding: 0.15rem 0.1rem; scrollbar-width: none; }
+.suggestions { display: flex; width: 100%; flex-wrap: wrap; justify-content: center; gap: 0.55rem; padding: 0.15rem 0.1rem; scrollbar-width: none; }
 .suggestions::-webkit-scrollbar { display: none; }
 .suggestion-chip { flex: 0 0 auto; min-height: 2.4rem; padding: 0.55rem 0.82rem; border: 1px solid rgb(255 255 255 / 20%); border-radius: 999px; background: rgb(13 16 17 / 58%); color: var(--foreground); font-size: 0.78rem; cursor: pointer; backdrop-filter: blur(14px); transition: background 150ms ease, border-color 150ms ease, transform 150ms ease; }
 .suggestion-chip:hover:not(:disabled) { border-color: rgb(255 255 255 / 44%); background: rgb(13 16 17 / 78%); transform: translateY(-1px); }
@@ -198,7 +200,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
 }
 @media (max-width: 430px) {
   .stage-photo, .stage-video { object-position: center 26%; }
-  .suggestions { justify-content: flex-start; }
+  .suggestions { justify-content: center; }
   .suggestion-chip { min-height: 2.25rem; padding: 0.48rem 0.58rem; font-size: 0.69rem; }
   .caption-box { margin-bottom: 0.75rem; }
   .conversation-controls { gap: 0.7rem; }
