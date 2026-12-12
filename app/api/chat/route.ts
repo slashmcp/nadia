@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { auth } from '@/auth'
 
 export const runtime = 'nodejs'
 
@@ -26,6 +27,13 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Please send a valid message.' }, { status: 400 })
   }
 
+  const session = await auth()
+  const rawName = session?.user?.name ?? ''
+  const firstName = rawName.replace(/[^A-Za-zÀ-ÿ' -]/g, '').trim().split(' ')[0]?.slice(0, 30)
+  const identityNote = firstName
+    ? `\nThe visitor is signed in as ${firstName}. Use their first name once in a while, naturally — never in every reply.`
+    : ''
+
   try {
     const endpoint = `${baseUrl.replace(/\/+$/, '')}/chat/completions`
     const upstream = await fetch(endpoint, {
@@ -33,7 +41,7 @@ export async function POST(request: Request) {
       headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
       body: JSON.stringify({
         model: 'google/gemini-2.5-flash',
-        messages: [{ role: 'system', content: systemPrompt }, ...messages],
+        messages: [{ role: 'system', content: systemPrompt + identityNote }, ...messages],
         temperature: 0.65,
         max_tokens: 220,
       }),

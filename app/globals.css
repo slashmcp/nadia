@@ -117,6 +117,11 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
 .status-dot { width: 0.42rem; height: 0.42rem; border-radius: 50%; background: #aab3b0; }
 .status-ready { background: var(--primary); box-shadow: 0 0 10px rgb(72 213 162 / 50%); }
 .status-offline { background: #c0c8c5; }
+.header-actions { display: inline-flex; align-items: center; gap: 0.5rem; pointer-events: none; }
+.header-actions > * { pointer-events: auto; }
+.account-name { font-size: 0.82rem; font-weight: 650; color: var(--foreground); text-shadow: 0 1px 8px rgb(0 0 0 / 45%); }
+.account-button { display: inline-flex; align-items: center; min-height: 2.75rem; padding: 0.45rem 0.85rem; border: 1px solid rgb(255 255 255 / 15%); border-radius: 999px; background: rgb(12 16 17 / 58%); color: var(--foreground); backdrop-filter: blur(18px); cursor: pointer; font-size: 0.78rem; font-weight: 650; }
+.account-button:hover { border-color: rgb(255 255 255 / 40%); }
 .cc-button { gap: 0.35rem; padding: 0.45rem 0.8rem; cursor: pointer; font-size: 0.78rem; font-weight: 650; }
 .cc-button svg { width: 1rem; height: 1rem; }
 .cc-button.cc-active { border-color: rgb(72 213 162 / 68%); color: var(--primary); }
