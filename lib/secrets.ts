@@ -19,7 +19,7 @@ import { personKeyFromEmail } from '@/lib/person'
  * display ref away (see app/api/profile/route.ts).
  */
 
-export type PersonKeyKind = 'simli' | 'otari'
+export type PersonKeyKind = 'simli' | 'otari' | 'elevenlabs'
 
 /** Storage is not provisioned (Blob token or encryption secret missing). */
 export class SecretsNotConfiguredError extends Error {
@@ -47,6 +47,7 @@ interface SecretsFile {
   version: 1
   simli: StoredKey | null
   otari: StoredKey | null
+  elevenlabs: StoredKey | null
 }
 
 const SECRETS_FILE = 'secrets.json'
@@ -100,7 +101,7 @@ function decryptValue(key: Buffer, stored: StoredKey): string | null {
 }
 
 function parseSecretsFile(text: string): SecretsFile {
-  const empty: SecretsFile = { version: 1, simli: null, otari: null }
+  const empty: SecretsFile = { version: 1, simli: null, otari: null, elevenlabs: null }
   try {
     const value = JSON.parse(text) as Partial<SecretsFile>
     if (!value || typeof value !== 'object') return empty
@@ -110,7 +111,7 @@ function parseSecretsFile(text: string): SecretsFile {
       if (typeof item.ciphertext !== 'string' || typeof item.iv !== 'string') return null
       return { ciphertext: item.ciphertext, iv: item.iv, savedAt: typeof item.savedAt === 'string' ? item.savedAt : '' }
     }
-    return { version: 1, simli: entry(value.simli), otari: entry(value.otari) }
+    return { version: 1, simli: entry(value.simli), otari: entry(value.otari), elevenlabs: entry(value.elevenlabs) }
   } catch {
     return empty
   }
@@ -175,7 +176,7 @@ export async function getPersonKey(email: string, kind: PersonKeyKind): Promise<
 export async function savePersonKey(email: string, kind: PersonKeyKind, rawKey: string): Promise<void> {
   const key = masterKey()
   if (!blobConfigured() || !key) throw new SecretsNotConfiguredError()
-  const file = (await readSecretsFile(email)) ?? { version: 1, simli: null, otari: null }
+  const file = (await readSecretsFile(email)) ?? { version: 1, simli: null, otari: null, elevenlabs: null }
   file[kind] = encryptValue(key, rawKey)
   await writeSecretsFile(email, file)
 }

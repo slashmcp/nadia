@@ -94,6 +94,7 @@ function mergeProfile(value: unknown): PersonProfile {
     voiceId: typeof stored.voiceId === 'string' && stored.voiceId ? stored.voiceId : DEFAULT_PROFILE.voiceId,
     simliKeyRef: typeof stored.simliKeyRef === 'string' ? stored.simliKeyRef : null,
     otariKeyRef: typeof stored.otariKeyRef === 'string' ? stored.otariKeyRef : null,
+    elevenlabsKeyRef: typeof stored.elevenlabsKeyRef === 'string' ? stored.elevenlabsKeyRef : null,
     mcpTools: Array.isArray(stored.mcpTools) ? stored.mcpTools.filter((tool): tool is string => typeof tool === 'string') : [],
     charterAdditions: typeof stored.charterAdditions === 'string' ? stored.charterAdditions : '',
   }

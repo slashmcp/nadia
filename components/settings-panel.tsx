@@ -33,8 +33,10 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
   const [loadError, setLoadError] = useState('')
   const [simliKeyInput, setSimliKeyInput] = useState('')
   const [otariKeyInput, setOtariKeyInput] = useState('')
+  const [elevenlabsKeyInput, setElevenlabsKeyInput] = useState('')
   const [clearSimliKey, setClearSimliKey] = useState(false)
   const [clearOtariKey, setClearOtariKey] = useState(false)
+  const [clearElevenlabsKey, setClearElevenlabsKey] = useState(false)
   const [saveState, setSaveState] = useState<SaveState>('idle')
   const [saveError, setSaveError] = useState('')
 
@@ -48,8 +50,10 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
     setSaveError('')
     setSimliKeyInput('')
     setOtariKeyInput('')
+    setElevenlabsKeyInput('')
     setClearSimliKey(false)
     setClearOtariKey(false)
+    setClearElevenlabsKey(false)
     void (async () => {
       try {
         const response = await fetch('/api/profile')
@@ -97,6 +101,8 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
     else if (clearSimliKey) patch.simliKeyRef = null
     if (otariKeyInput.trim()) patch.otariKeyRef = otariKeyInput.trim()
     else if (clearOtariKey) patch.otariKeyRef = null
+    if (elevenlabsKeyInput.trim()) patch.elevenlabsKeyRef = elevenlabsKeyInput.trim()
+    else if (clearElevenlabsKey) patch.elevenlabsKeyRef = null
     try {
       const response = await fetch('/api/profile', {
         method: 'PUT',
@@ -108,19 +114,22 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
       setProfile(data.profile as PersonProfile)
       setSimliKeyInput('')
       setOtariKeyInput('')
+      setElevenlabsKeyInput('')
       setClearSimliKey(false)
       setClearOtariKey(false)
+      setClearElevenlabsKey(false)
       setSaveState('saved')
     } catch (reason) {
       setSaveState('error')
       setSaveError(reason instanceof Error ? reason.message : 'Could not save your settings.')
     }
-  }, [profile, saveState, simliKeyInput, otariKeyInput, clearSimliKey, clearOtariKey])
+  }, [profile, saveState, simliKeyInput, otariKeyInput, elevenlabsKeyInput, clearSimliKey, clearOtariKey, clearElevenlabsKey])
 
   if (!open) return null
 
   const simliRef = clearSimliKey ? null : profile?.simliKeyRef ?? null
   const otariRef = clearOtariKey ? null : profile?.otariKeyRef ?? null
+  const elevenlabsRef = clearElevenlabsKey ? null : profile?.elevenlabsKeyRef ?? null
 
   return (
     <div className="settings-overlay">
@@ -235,6 +244,27 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                       : <>Free tier: {usage.houseRepliesLeft} of {usage.freeTierLimit} house replies left this month.{otariRef ? ' Your Otari key is on file — it takes over when your free tier runs out.' : ''}</>}
                   </p>
                 )}
+              </div>
+              <div className="settings-field">
+                <label className="settings-label" htmlFor="settings-elevenlabs-key">
+                  <KeyRound aria-hidden="true" /> Your ElevenLabs key
+                </label>
+                <p className="settings-help">Your own ElevenLabs key means Nadia speaks on your account, not the house one — your characters, your quota. Don&rsquo;t have one? <a className="settings-key-link" href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noreferrer">Get it from your ElevenLabs API keys page</a> — sign in and click Create API Key.</p>
+                <input
+                  id="settings-elevenlabs-key"
+                  className="settings-input"
+                  type="password"
+                  autoComplete="off"
+                  placeholder={elevenlabsRef ? 'Saved — type to replace' : 'Paste your ElevenLabs key'}
+                  value={elevenlabsKeyInput}
+                  onChange={(event) => { setElevenlabsKeyInput(event.target.value); setClearElevenlabsKey(false); setSaveState('idle') }}
+                />
+                <div className="settings-key-row">
+                  <span className="settings-key-state">{clearElevenlabsKey ? 'Key will be removed on save.' : keyRefLabel(elevenlabsRef)}</span>
+                  {profile.elevenlabsKeyRef && !clearElevenlabsKey && (
+                    <button className="settings-link-button" type="button" onClick={() => { setClearElevenlabsKey(true); setElevenlabsKeyInput(''); setSaveState('idle') }}>Remove</button>
+                  )}
+                </div>
               </div>
               <p className="settings-help">Your key is stored encrypted on the server and never shown again — only its last 4 digits are displayed here.</p>
               <p className="settings-help">Keys saved before today kept only a masked note — paste your key once more and it&rsquo;s stored securely this time.</p>

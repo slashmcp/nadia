@@ -15,6 +15,8 @@ export interface PersonProfile {
   simliKeyRef: string | null
   /** Reference to the person's own Otari (LLM) API key — required once their generous free tier runs out. Never the key itself. */
   otariKeyRef: string | null
+  /** Reference to the person's own ElevenLabs API key — when present, Nadia speaks on their account instead of the house key. Never the key itself. */
+  elevenlabsKeyRef: string | null
   /** Names of the MCP tools this person has connected. */
   mcpTools: string[]
   /** This person's own charter additions, layered under the charter's fences. */
@@ -26,6 +28,7 @@ export const DEFAULT_PROFILE: PersonProfile = {
   voiceId: 'XrExE9yKIg1WjnnlVkGX', // Matilda
   simliKeyRef: null,
   otariKeyRef: null,
+  elevenlabsKeyRef: null,
   mcpTools: [],
   charterAdditions: '',
 }

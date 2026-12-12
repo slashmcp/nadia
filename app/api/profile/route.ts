@@ -91,6 +91,22 @@ async function validateOtariKey(rawKey: string): Promise<'ok' | 'rejected' | 'un
   }
 }
 
+/** Prove a candidate ElevenLabs key authenticates (reads the account's own user record; generates no speech, spends no characters). */
+async function validateElevenLabsKey(rawKey: string): Promise<'ok' | 'rejected' | 'unreachable'> {
+  try {
+    const response = await fetch('https://api.elevenlabs.io/v1/user', {
+      headers: { 'xi-api-key': rawKey },
+      signal: AbortSignal.timeout(10000),
+      cache: 'no-store',
+    })
+    if (response.ok) return 'ok'
+    if (response.status === 401 || response.status === 403) return 'rejected'
+    return 'unreachable'
+  } catch {
+    return 'unreachable'
+  }
+}
+
 type KeyPlan =
   | { action: 'keep' }
   | { action: 'clear' }
@@ -122,6 +138,11 @@ async function planKeyChange(
   if (kind === 'otari') {
     const verdict = await validateOtariKey(trimmed)
     if (verdict === 'rejected') return { response: badRequest('Your Otari key was not accepted — check it and try again.') }
+    if (verdict === 'unreachable') return { response: badRequest('Couldn’t check that key — try again.') }
+  }
+  if (kind === 'elevenlabs') {
+    const verdict = await validateElevenLabsKey(trimmed)
+    if (verdict === 'rejected') return { response: badRequest('Your ElevenLabs key was not accepted — check it and try again.') }
     if (verdict === 'unreachable') return { response: badRequest('Couldn’t check that key — try again.') }
   }
   return { plan: { action: 'save', rawKey: trimmed } }
@@ -157,14 +178,16 @@ export async function GET() {
   // is not actually on file (keys saved before the secrets store
   // existed kept only the note; a lost encryption secret has the same
   // effect) is cleared, so the panel tells the truth.
-  const [simliOnFile, otariOnFile, usage] = await Promise.all([
+  const [simliOnFile, otariOnFile, elevenlabsOnFile, usage] = await Promise.all([
     personHasKey(email, 'simli'),
     personHasKey(email, 'otari'),
+    personHasKey(email, 'elevenlabs'),
     getPersonUsage(email),
   ])
   let reconciled = false
   if (profile.simliKeyRef && !simliOnFile) { profile.simliKeyRef = null; reconciled = true }
   if (profile.otariKeyRef && !otariOnFile) { profile.otariKeyRef = null; reconciled = true }
+  if (profile.elevenlabsKeyRef && !elevenlabsOnFile) { profile.elevenlabsKeyRef = null; reconciled = true }
   if (reconciled) await savePersonProfile(email, profile)
 
   return NextResponse.json({
@@ -211,6 +234,10 @@ export async function PUT(request: Request) {
     ? await planKeyChange('otari', fields.otariKeyRef, next.otariKeyRef, 'otariKeyRef')
     : null
   if (otariPlan && 'response' in otariPlan) return otariPlan.response
+  const elevenlabsPlan = 'elevenlabsKeyRef' in fields
+    ? await planKeyChange('elevenlabs', fields.elevenlabsKeyRef, next.elevenlabsKeyRef, 'elevenlabsKeyRef')
+    : null
+  if (elevenlabsPlan && 'response' in elevenlabsPlan) return elevenlabsPlan.response
   if (simliPlan) {
     const outcome = await executeKeyChange(email, 'simli', simliPlan.plan, next.simliKeyRef)
     if ('response' in outcome) return outcome.response
@@ -220,6 +247,11 @@ export async function PUT(request: Request) {
     const outcome = await executeKeyChange(email, 'otari', otariPlan.plan, next.otariKeyRef)
     if ('response' in outcome) return outcome.response
     next.otariKeyRef = outcome.ref
+  }
+  if (elevenlabsPlan) {
+    const outcome = await executeKeyChange(email, 'elevenlabs', elevenlabsPlan.plan, next.elevenlabsKeyRef)
+    if ('response' in outcome) return outcome.response
+    next.elevenlabsKeyRef = outcome.ref
   }
   if ('mcpTools' in fields) {
     if (!Array.isArray(fields.mcpTools) || fields.mcpTools.length > MAX_TOOLS || !fields.mcpTools.every((tool) => typeof tool === 'string' && tool.length > 0 && tool.length <= 120)) {
