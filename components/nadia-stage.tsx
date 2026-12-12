@@ -13,8 +13,7 @@ type MemoryProposalState = { text: string; state: 'pending' | 'saving' | 'saved'
 type Suggestion = { label: string; message: string; os?: 'windows' | 'linux' | 'ios' }
 
 const baseSuggestions: Suggestion[] = [
-  { label: 'Sell me Glazyr', message: 'Sell me Glazyr' },
-  { label: 'Who are you?', message: 'Who are you?' },
+  { label: 'What is Glazyr', message: 'What is Glazyr?' },
 ]
 
 // One tap and Nadia walks the visitor through installing Glazyr on
