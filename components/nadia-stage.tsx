@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowUp, Captions, Mic, MicOff, Volume2 } from 'lucide-react'
 import { LogLevel, SimliClient } from 'simli-client'
+import { signIn, signOut, useSession } from 'next-auth/react'
 
 type Status = 'Connecting' | 'Ready' | 'Offline'
 type Message = { role: 'user' | 'assistant'; content: string }
@@ -79,6 +80,8 @@ export function NadiaStage() {
   const [input, setInput] = useState('')
   const [messages, setMessages] = useState<Message[]>([])
   const [error, setError] = useState('')
+  const { data: session } = useSession()
+  const firstName = session?.user?.name?.split(' ')[0]
 
   const changeStatus = useCallback((next: Status) => {
     statusRef.current = next
@@ -323,10 +326,20 @@ export function NadiaStage() {
           <span className={`status-dot status-${status.toLowerCase()}`} />
           <span className="status-label">{status}</span>
         </div>
-        <button className={`cc-button ${captionsOn ? 'cc-active' : ''}`} type="button" onClick={() => setCaptionsOn((value) => !value)} aria-pressed={captionsOn} aria-label={captionsOn ? 'Turn captions off' : 'Turn captions on'}>
-          <Captions aria-hidden="true" />
-          <span>CC</span>
-        </button>
+        <div className="header-actions">
+          {session?.user ? (
+            <>
+              {firstName && <span className="account-name">{firstName}</span>}
+              <button className="account-button" type="button" onClick={() => void signOut()}>Sign out</button>
+            </>
+          ) : (
+            <button className="account-button" type="button" onClick={() => void signIn('google')}>Sign in</button>
+          )}
+          <button className={`cc-button ${captionsOn ? 'cc-active' : ''}`} type="button" onClick={() => setCaptionsOn((value) => !value)} aria-pressed={captionsOn} aria-label={captionsOn ? 'Turn captions off' : 'Turn captions on'}>
+            <Captions aria-hidden="true" />
+            <span>CC</span>
+          </button>
+        </div>
       </header>
 
       <section className="stage-content" aria-label="Conversation with Nadia">
