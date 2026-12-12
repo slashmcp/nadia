@@ -39,7 +39,7 @@ When the visitor shares a durable fact about themselves that would help future c
 const CHOICES_INSTRUCTIONS = `
 
 ## Offering choices
-When your reply offers the visitor a choice between a few concrete next steps, end the reply with one line in exactly this form: [CHOICES: <first option> | <second option> | <third option>] Use two to four options, each a label of five words or fewer, written the way the visitor would say it (for example "Windows" or "Just the numbers"). An option may instead be a link, written as <label> -> <https URL>, when sending them somewhere is itself the step. Only add the line when you are genuinely offering a choice — never invent choices to fill it, and never mention the line itself.`
+When your reply offers the visitor a choice between a few concrete next steps, end the reply with one line in exactly this form: [CHOICES: <first option> | <second option> | <third option>] Use two to four options, each a label of five words or fewer, written the way the visitor would say it (for example "Windows" or "Just the numbers"). An option may instead be a link, written as <label> -> <https URL>, when sending them somewhere is itself the step. Only add the line when you are genuinely offering a choice — never invent choices to fill it, and never mention the line itself. When you need to ask which operating system the visitor is on, always use the line with exactly these options: Windows | Linux | iOS — and do not spell the options out in your sentences, the buttons carry them. There is no macOS version of Glazyr, so never offer Mac as an option anywhere.`
 
 type ReplyChoice = { label: string; message?: string; url?: string }
 
