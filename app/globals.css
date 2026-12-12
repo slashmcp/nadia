@@ -145,6 +145,14 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
 }
 .caption-box a { color: var(--primary); text-decoration: underline; text-underline-offset: 3px; }
 .error-note { align-self: center; max-width: min(100%, 34rem); margin: 0 0 0.7rem; padding: 0.55rem 0.8rem; border-radius: 0.8rem; background: var(--stage-veil); color: var(--foreground); font-size: 0.82rem; text-align: center; pointer-events: auto; }
+.memory-proposal { align-self: center; max-width: min(100%, 34rem); margin: 0 0 0.7rem; padding: 0.7rem 0.9rem; border: 1px solid rgb(255 255 255 / 16%); border-radius: 0.9rem; background: var(--stage-veil); color: var(--foreground); backdrop-filter: blur(16px); pointer-events: auto; }
+.memory-proposal-text { margin: 0; font-size: 0.84rem; line-height: 1.5; text-align: center; }
+.memory-proposal-text span { font-weight: 650; }
+.memory-proposal-error { margin: 0.45rem 0 0; color: #ffb4a2; font-size: 0.78rem; text-align: center; }
+.memory-proposal-actions { display: flex; justify-content: center; gap: 0.5rem; margin-top: 0.6rem; }
+.memory-proposal-actions button { min-height: 2.2rem; padding: 0.4rem 0.85rem; border: 1px solid rgb(255 255 255 / 22%); border-radius: 999px; background: rgb(13 16 17 / 58%); color: var(--foreground); font-size: 0.78rem; font-weight: 650; cursor: pointer; transition: background 150ms ease, border-color 150ms ease; }
+.memory-proposal-actions button:hover:not(:disabled) { border-color: rgb(255 255 255 / 44%); background: rgb(13 16 17 / 78%); }
+.memory-proposal-actions button:disabled { cursor: wait; opacity: 0.62; }
 .conversation-controls { display: flex; flex-direction: column; align-items: center; gap: 0.85rem; pointer-events: auto; }
 .suggestions { display: flex; width: 100%; justify-content: center; gap: 0.55rem; overflow-x: auto; padding: 0.15rem 0.1rem; scrollbar-width: none; }
 .suggestions::-webkit-scrollbar { display: none; }

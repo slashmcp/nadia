@@ -1,16 +1,42 @@
 import { NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { type PersonProfile } from '@/lib/person'
-import { ensurePersonHome, getPersonCharterAdditions, getPersonHome, savePersonCharterAdditions, savePersonProfile } from '@/lib/people'
+import {
+  FREE_TIER_HOUSE_REPLIES_PER_MONTH,
+  ensurePersonHome,
+  getPersonCharterAdditions,
+  getPersonHome,
+  getPersonUsage,
+  savePersonCharterAdditions,
+  savePersonProfile,
+} from '@/lib/people'
+import {
+  SecretsNotConfiguredError,
+  SecretsWriteError,
+  clearPersonKey,
+  personHasKey,
+  savePersonKey,
+  type PersonKeyKind,
+} from '@/lib/secrets'
 import { FACE_IDS, VOICE_IDS } from '@/lib/profile-options'
 
 export const runtime = 'nodejs'
 
 // ---------------------------------------------------------------------------
-// Per-person store seam (Blob-backed, lib/people.ts). Until Will provisions
-// the Blob store these degrade to DEFAULT_PROFILE / no-op saves, so the
-// panel works but does not persist across loads. Charter additions live in
-// charter.md (the file chat reads); the profile field mirrors it.
+// Per-person store (Blob-backed, lib/people.ts). The Blob store is
+// provisioned and live; the degradation guards in lib/people.ts remain
+// so a missing store still yields DEFAULT_PROFILE / no-op saves for
+// profile fields. Secrets are the exception: lib/secrets.ts fails
+// loudly, because a key save that did not happen must be an error the
+// person sees. Charter additions live in charter.md (the file chat
+// reads); the profile field mirrors it.
+//
+// Raw keys are stored ONLY in the encrypted secrets store
+// (lib/secrets.ts). This route never reads a raw key back: profile.json
+// carries only the masked ref `set:<last4>`, and refs are reconciled
+// against the secrets store on every GET — a ref with no secret behind
+// it is cleared, and a client-sent ref is never trusted as proof a key
+// exists.
 // ---------------------------------------------------------------------------
 async function loadProfile(email: string): Promise<PersonProfile> {
   await ensurePersonHome(email)
@@ -29,31 +55,128 @@ async function storeProfile(email: string, profile: PersonProfile): Promise<void
 
 const MAX_CHARTER_LENGTH = 4000
 const MAX_TOOLS = 32
+const MAX_KEY_LENGTH = 512
 
 function badRequest(message: string) {
   return NextResponse.json({ error: message }, { status: 400 })
 }
 
+type KeyFieldOutcome = { ref: string | null } | { response: NextResponse }
+
+function keyStorageError(reason: unknown): NextResponse {
+  if (reason instanceof SecretsNotConfiguredError) {
+    return NextResponse.json({ error: 'Key storage is not set up yet.' }, { status: 503 })
+  }
+  if (reason instanceof SecretsWriteError) {
+    return NextResponse.json({ error: 'Could not save your key — try again.' }, { status: 502 })
+  }
+  return NextResponse.json({ error: 'Could not save your key — try again.' }, { status: 502 })
+}
+
+/** Prove a candidate Otari key authenticates against the chat endpoint (costs no chat quota). */
+async function validateOtariKey(rawKey: string): Promise<'ok' | 'rejected' | 'unreachable'> {
+  const baseUrl = process.env.LLM_BASE_URL
+  if (!baseUrl) return 'unreachable'
+  try {
+    const response = await fetch(`${baseUrl.replace(/\/+$/, '')}/models`, {
+      headers: { authorization: `Bearer ${rawKey}` },
+      signal: AbortSignal.timeout(10000),
+      cache: 'no-store',
+    })
+    if (response.ok) return 'ok'
+    if (response.status === 401 || response.status === 403) return 'rejected'
+    return 'unreachable'
+  } catch {
+    return 'unreachable'
+  }
+}
+
+type KeyPlan =
+  | { action: 'keep' }
+  | { action: 'clear' }
+  | { action: 'save'; rawKey: string }
+
 /**
- * A key field arrives either as null (clear it), an already-masked ref
- * ("set:<last4>", kept as-is), or a freshly typed raw key — which is stored
- * ONLY as the masked ref `set:<last4>`. The raw key is never stored and
- * never echoed back.
+ * Plan one key field from a settings save — validation only, no
+ * writes. The field arrives as null (clear the key), the current masked
+ * ref (no change), or a freshly typed raw key. A `set:` string that is
+ * not the current ref is a masked note, not a key, and is refused:
+ * refs are derived from the secrets store, never trusted from clients.
+ * Planning runs for every key field before any write happens, so a
+ * rejected field can never leave a secret written without its ref.
  */
-function toKeyRef(value: unknown, field: string): { ref: string | null } | { error: string } {
-  if (value === null) return { ref: null }
-  if (typeof value !== 'string') return { error: `${field} must be a string or null.` }
+async function planKeyChange(
+  kind: PersonKeyKind,
+  value: unknown,
+  currentRef: string | null,
+  field: string,
+): Promise<{ plan: KeyPlan } | { response: NextResponse }> {
+  if (value === null) return { plan: { action: 'clear' } }
+  if (typeof value !== 'string') return { response: badRequest(`${field} must be a string or null.`) }
   const trimmed = value.trim()
-  if (!trimmed) return { error: `${field} must not be empty.` }
-  if (trimmed.startsWith('set:')) return { ref: trimmed.slice(0, 24) }
-  return { ref: `set:${trimmed.slice(-4)}` }
+  if (!trimmed) return { response: badRequest(`${field} must not be empty.`) }
+  if (trimmed === currentRef) return { plan: { action: 'keep' } }
+  if (trimmed.startsWith('set:')) return { response: badRequest('Please paste the full key.') }
+  if (trimmed.length > MAX_KEY_LENGTH) return { response: badRequest(`${field} is too long.`) }
+
+  if (kind === 'otari') {
+    const verdict = await validateOtariKey(trimmed)
+    if (verdict === 'rejected') return { response: badRequest('Your Otari key was not accepted — check it and try again.') }
+    if (verdict === 'unreachable') return { response: badRequest('Couldn’t check that key — try again.') }
+  }
+  return { plan: { action: 'save', rawKey: trimmed } }
+}
+
+/**
+ * Execute a planned key change. A raw key is written to the secrets
+ * store FIRST, and only then does the profile keep its masked ref — a
+ * ref never points at a secret that is not there.
+ */
+async function executeKeyChange(email: string, kind: PersonKeyKind, plan: KeyPlan, currentRef: string | null): Promise<KeyFieldOutcome> {
+  if (plan.action === 'keep') return { ref: currentRef }
+  try {
+    if (plan.action === 'clear') {
+      await clearPersonKey(email, kind)
+      return { ref: null }
+    }
+    await savePersonKey(email, kind, plan.rawKey)
+    return { ref: `set:${plan.rawKey.slice(-4)}` }
+  } catch (reason) {
+    return { response: keyStorageError(reason) }
+  }
 }
 
 export async function GET() {
   const session = await auth()
   const email = session?.user?.email
   if (!email) return NextResponse.json({ error: 'Sign in to see your settings.' }, { status: 401 })
-  return NextResponse.json({ profile: await loadProfile(email) }, { headers: { 'Cache-Control': 'no-store' } })
+
+  const profile = await loadProfile(email)
+
+  // Reconcile display refs against the secrets store: a ref whose key
+  // is not actually on file (keys saved before the secrets store
+  // existed kept only the note; a lost encryption secret has the same
+  // effect) is cleared, so the panel tells the truth.
+  const [simliOnFile, otariOnFile, usage] = await Promise.all([
+    personHasKey(email, 'simli'),
+    personHasKey(email, 'otari'),
+    getPersonUsage(email),
+  ])
+  let reconciled = false
+  if (profile.simliKeyRef && !simliOnFile) { profile.simliKeyRef = null; reconciled = true }
+  if (profile.otariKeyRef && !otariOnFile) { profile.otariKeyRef = null; reconciled = true }
+  if (reconciled) await savePersonProfile(email, profile)
+
+  return NextResponse.json({
+    profile,
+    usage: {
+      freeTierLimit: FREE_TIER_HOUSE_REPLIES_PER_MONTH,
+      houseRepliesUsed: usage.houseChatReplies,
+      houseRepliesLeft: Math.max(0, FREE_TIER_HOUSE_REPLIES_PER_MONTH - usage.houseChatReplies),
+      otariKeyOnFile: otariOnFile,
+      lastMintFailedAt: usage.lastMintFailedAt,
+    },
+  }, { headers: { 'Cache-Control': 'no-store' } })
 }
 
 export async function PUT(request: Request) {
@@ -77,15 +200,26 @@ export async function PUT(request: Request) {
     if (typeof fields.voiceId !== 'string' || !VOICE_IDS.includes(fields.voiceId)) return badRequest('Please choose one of the available voices.')
     next.voiceId = fields.voiceId
   }
-  if ('simliKeyRef' in fields) {
-    const result = toKeyRef(fields.simliKeyRef, 'simliKeyRef')
-    if ('error' in result) return badRequest(result.error)
-    next.simliKeyRef = result.ref
+  // Key fields: plan (validate) everything before writing anything,
+  // then execute — so one bad field cannot strand a written secret
+  // without its profile ref.
+  const simliPlan = 'simliKeyRef' in fields
+    ? await planKeyChange('simli', fields.simliKeyRef, next.simliKeyRef, 'simliKeyRef')
+    : null
+  if (simliPlan && 'response' in simliPlan) return simliPlan.response
+  const otariPlan = 'otariKeyRef' in fields
+    ? await planKeyChange('otari', fields.otariKeyRef, next.otariKeyRef, 'otariKeyRef')
+    : null
+  if (otariPlan && 'response' in otariPlan) return otariPlan.response
+  if (simliPlan) {
+    const outcome = await executeKeyChange(email, 'simli', simliPlan.plan, next.simliKeyRef)
+    if ('response' in outcome) return outcome.response
+    next.simliKeyRef = outcome.ref
   }
-  if ('otariKeyRef' in fields) {
-    const result = toKeyRef(fields.otariKeyRef, 'otariKeyRef')
-    if ('error' in result) return badRequest(result.error)
-    next.otariKeyRef = result.ref
+  if (otariPlan) {
+    const outcome = await executeKeyChange(email, 'otari', otariPlan.plan, next.otariKeyRef)
+    if ('response' in outcome) return outcome.response
+    next.otariKeyRef = outcome.ref
   }
   if ('mcpTools' in fields) {
     if (!Array.isArray(fields.mcpTools) || fields.mcpTools.length > MAX_TOOLS || !fields.mcpTools.every((tool) => typeof tool === 'string' && tool.length > 0 && tool.length <= 120)) {

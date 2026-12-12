@@ -8,6 +8,7 @@ import { SettingsPanel } from './settings-panel'
 
 type Status = 'Connecting' | 'Ready' | 'Offline'
 type Message = { role: 'user' | 'assistant'; content: string }
+type MemoryProposalState = { text: string; state: 'pending' | 'saving' | 'saved' | 'error' }
 
 const suggestions = ['Sell me Glazyr', 'Who are you?']
 const initialGreeting = "Hi, I'm Nadia. Ask me anything — or tap a choice below."
@@ -70,6 +71,7 @@ export function NadiaStage() {
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([])
   const greetingSentRef = useRef(false)
   const videoReadyRef = useRef(false)
+  const tierNoticeShownRef = useRef(false)
   const [status, setStatus] = useState<Status>('Connecting')
   const [faceOnline, setFaceOnline] = useState(false)
   const [captionsOn, setCaptionsOn] = useState(false)
@@ -81,6 +83,9 @@ export function NadiaStage() {
   const [input, setInput] = useState('')
   const [messages, setMessages] = useState<Message[]>([])
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [faceNotice, setFaceNotice] = useState('')
+  const [memoryProposal, setMemoryProposal] = useState<MemoryProposalState | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const { data: session } = useSession()
   const firstName = session?.user?.name?.split(' ')[0]
@@ -104,8 +109,15 @@ export function NadiaStage() {
     const setup = async () => {
       try {
         const tokenResponse = await fetch('/api/face-session', { method: 'POST' })
-        if (!tokenResponse.ok) throw new Error('Face session unavailable')
-        const { session_token: token } = await tokenResponse.json()
+        const tokenData = (await tokenResponse.json().catch(() => null)) as { session_token?: string; code?: string } | null
+        if (!tokenResponse.ok) {
+          // A personal Simli key failure gets its own notice — it is the
+          // visitor's key, not a busy house face, and the copy says so.
+          if (tokenData?.code === 'personal_key_rejected') setFaceNotice('Your Simli key didn’t work — check it in Settings. Chat and voice are still ready.')
+          else if (tokenData?.code === 'personal_key_unreachable') setFaceNotice('Simli couldn’t be reached on your key — try again in a moment.')
+          throw new Error('Face session unavailable')
+        }
+        const token = tokenData?.session_token
         if (!token || cancelled || isOffline()) return
         if (!videoRef.current || !simliAudioRef.current) throw new Error('Video output unavailable')
         const client = new SimliClient(token, videoRef.current, simliAudioRef.current, null, LogLevel.ERROR)
@@ -219,6 +231,7 @@ export function NadiaStage() {
     if (!trimmed || isThinking) return
     setError('')
     setInput('')
+    setMemoryProposal(null)
     const nextMessages: Message[] = [...messages, { role: 'user', content: trimmed }]
     setMessages(nextMessages)
     setCaption('')
@@ -230,14 +243,56 @@ export function NadiaStage() {
         body: JSON.stringify({ messages: nextMessages.slice(-8) }),
       })
       const data = await response.json()
-      if (!response.ok || typeof data.reply !== 'string') throw new Error(data.error || 'Nadia is unavailable right now.')
+      if (!response.ok || typeof data.reply !== 'string') {
+        // The free-tier pause is a system notice, not a reply from Nadia
+        // and not an error — she never said it.
+        if (data?.code === 'free_tier_exhausted' && typeof data.error === 'string') {
+          setIsThinking(false)
+          setNotice(data.error)
+          return
+        }
+        throw new Error(data.error || 'Nadia is unavailable right now.')
+      }
       setMessages((current) => [...current, { role: 'assistant', content: data.reply }])
+      if (typeof data.memoryProposal === 'string' && data.memoryProposal) {
+        setMemoryProposal({ text: data.memoryProposal, state: 'pending' })
+      }
+      const houseLeft = (data.tier as { houseRepliesLeft?: unknown } | undefined)?.houseRepliesLeft
+      if (typeof houseLeft === 'number' && houseLeft <= 20 && !tierNoticeShownRef.current) {
+        tierNoticeShownRef.current = true
+        setNotice('Your free chats are nearly used up — add your Otari key in Settings and Nadia keeps running on your key.')
+      }
       await speak(data.reply)
     } catch (reason) {
       setIsThinking(false)
       setError(reason instanceof Error ? reason.message : 'I couldn’t send that just now.')
     }
   }, [isThinking, messages, speak])
+
+  // Memory writes only on the person's approval (charter). A decline
+  // simply dismisses the proposal — nothing is written, no receipt.
+  const decideMemory = useCallback(async (approved: boolean) => {
+    if (!memoryProposal || memoryProposal.state === 'saving' || memoryProposal.state === 'saved') return
+    if (!approved) {
+      setMemoryProposal(null)
+      return
+    }
+    const text = memoryProposal.text
+    setMemoryProposal({ text, state: 'saving' })
+    try {
+      const response = await fetch('/api/memory', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text }),
+      })
+      if (!response.ok) throw new Error('Memory save failed')
+      setMemoryProposal({ text, state: 'saved' })
+      const timer = setTimeout(() => setMemoryProposal(null), 3200)
+      timersRef.current.push(timer)
+    } catch {
+      setMemoryProposal({ text, state: 'error' })
+    }
+  }, [memoryProposal])
 
   useEffect(() => {
     if ((status === 'Ready' || status === 'Offline') && !greetingSentRef.current) {
@@ -320,7 +375,7 @@ export function NadiaStage() {
       <div className="stage-photo" aria-hidden="true" />
       <video ref={videoRef} className={`stage-video ${faceOnline ? 'is-visible' : ''}`} autoPlay playsInline muted aria-hidden="true" tabIndex={-1} />
       <audio ref={simliAudioRef} autoPlay playsInline className="sr-only" />
-      {status === 'Offline' && <div className="offline-notice" role="status">Face unavailable — chat and voice are ready.</div>}
+      {status === 'Offline' && <div className="offline-notice" role="status">{faceNotice || 'Face unavailable — chat and voice are ready.'}</div>}
       <header className="stage-header">
         <div className="identity-pill">
           <span className="brand-mark" aria-hidden="true">Л</span>
@@ -347,7 +402,26 @@ export function NadiaStage() {
 
       <section className="stage-content" aria-label="Conversation with Nadia">
         {captionsOn && visibleCaption && <div className="caption-box" aria-live="polite" aria-atomic="true"><CaptionText text={visibleCaption} /></div>}
+        {notice && <div className="error-note" role="status">{notice}</div>}
         {error && <div className="error-note" role="status">{error}</div>}
+        {memoryProposal && (
+          <div className="memory-proposal" role="group" aria-label="Something Nadia would like to remember">
+            {memoryProposal.state === 'saved' ? (
+              <p className="memory-proposal-text">Remembered.</p>
+            ) : (
+              <>
+                <p className="memory-proposal-text">Nadia would like to remember: <span>&ldquo;{memoryProposal.text}&rdquo;</span></p>
+                {memoryProposal.state === 'error' && <p className="memory-proposal-error">That didn&rsquo;t save — try again.</p>}
+                <div className="memory-proposal-actions">
+                  <button type="button" onClick={() => void decideMemory(true)} disabled={memoryProposal.state === 'saving'}>
+                    {memoryProposal.state === 'saving' ? 'Saving…' : 'Remember it'}
+                  </button>
+                  <button type="button" onClick={() => void decideMemory(false)} disabled={memoryProposal.state === 'saving'}>Not now</button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
         <div className="conversation-controls">
           <div className="suggestions" aria-label="Suggested questions">
             {suggestions.map((suggestion) => <button key={suggestion} type="button" className="suggestion-chip" disabled={isThinking} onClick={() => void sendMessage(suggestion)}>{suggestion}</button>)}

@@ -12,6 +12,15 @@ interface SettingsPanelProps {
   onClose: () => void
 }
 
+/** Free-tier state from GET /api/profile (counts only — never key material). */
+interface ProfileUsage {
+  freeTierLimit: number
+  houseRepliesUsed: number
+  houseRepliesLeft: number
+  otariKeyOnFile: boolean
+  lastMintFailedAt: string | null
+}
+
 function keyRefLabel(ref: string | null): string {
   if (!ref) return 'No key saved yet.'
   const suffix = ref.startsWith('set:') ? ref.slice(4) : ''
@@ -20,6 +29,7 @@ function keyRefLabel(ref: string | null): string {
 
 export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
   const [profile, setProfile] = useState<PersonProfile | null>(null)
+  const [usage, setUsage] = useState<ProfileUsage | null>(null)
   const [loadError, setLoadError] = useState('')
   const [simliKeyInput, setSimliKeyInput] = useState('')
   const [otariKeyInput, setOtariKeyInput] = useState('')
@@ -32,6 +42,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
     if (!open) return
     let cancelled = false
     setProfile(null)
+    setUsage(null)
     setLoadError('')
     setSaveState('idle')
     setSaveError('')
@@ -44,7 +55,10 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
         const response = await fetch('/api/profile')
         const data = await response.json()
         if (!response.ok || !data.profile) throw new Error(data.error || 'Settings are unavailable right now.')
-        if (!cancelled) setProfile(data.profile as PersonProfile)
+        if (!cancelled) {
+          setProfile(data.profile as PersonProfile)
+          if (data.usage) setUsage(data.usage as ProfileUsage)
+        }
       } catch (reason) {
         if (!cancelled) setLoadError(reason instanceof Error ? reason.message : 'Settings are unavailable right now.')
       }
@@ -174,7 +188,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                 <label className="settings-label" htmlFor="settings-simli-key">
                   <KeyRound aria-hidden="true" /> Your Simli key
                 </label>
-                <p className="settings-help">Your own Simli key means your face never waits on anyone else&rsquo;s.</p>
+                <p className="settings-help">Your own Simli key means your face never waits on anyone else&rsquo;s. We&rsquo;ll know it works the first time your face starts.</p>
                 <input
                   id="settings-simli-key"
                   className="settings-input"
@@ -190,6 +204,9 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                     <button className="settings-link-button" type="button" onClick={() => { setClearSimliKey(true); setSimliKeyInput(''); setSaveState('idle') }}>Remove</button>
                   )}
                 </div>
+                {simliRef && usage?.lastMintFailedAt && !clearSimliKey && (
+                  <p className="settings-help">Last check failed — this key didn&rsquo;t start your face last time. If it has changed, paste the new one.</p>
+                )}
               </div>
               <div className="settings-field">
                 <label className="settings-label" htmlFor="settings-otari-key">
@@ -211,8 +228,16 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                     <button className="settings-link-button" type="button" onClick={() => { setClearOtariKey(true); setOtariKeyInput(''); setSaveState('idle') }}>Remove</button>
                   )}
                 </div>
+                {usage && (
+                  <p className="settings-help">
+                    {otariRef && usage.houseRepliesLeft <= 0
+                      ? 'Running on your Otari key.'
+                      : <>Free tier: {usage.houseRepliesLeft} of {usage.freeTierLimit} house replies left this month.{otariRef ? ' Your Otari key is on file — it takes over when your free tier runs out.' : ''}</>}
+                  </p>
+                )}
               </div>
-              <p className="settings-help">Only a masked note of each key is kept — never the key itself.</p>
+              <p className="settings-help">Your key is stored encrypted on the server and never shown again — only its last 4 digits are displayed here.</p>
+              <p className="settings-help">Keys saved before today kept only a masked note — paste your key once more and it&rsquo;s stored securely this time.</p>
             </section>
 
             <section className="settings-section" aria-labelledby="settings-memory-heading">
