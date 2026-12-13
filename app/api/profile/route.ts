@@ -6,8 +6,10 @@ import {
   ensurePersonHome,
   getPersonCharterAdditions,
   getPersonHome,
+  getPersonMemory,
   getPersonUsage,
   savePersonCharterAdditions,
+  savePersonMemory,
   savePersonProfile,
 } from '@/lib/people'
 import {
@@ -54,6 +56,7 @@ async function storeProfile(email: string, profile: PersonProfile): Promise<void
 // ---------------------------------------------------------------------------
 
 const MAX_CHARTER_LENGTH = 4000
+const MAX_MEMORY_LENGTH = 8000
 const MAX_TOOLS = 32
 const MAX_KEY_LENGTH = 512
 
@@ -173,6 +176,7 @@ export async function GET() {
   if (!email) return NextResponse.json({ error: 'Sign in to see your settings.' }, { status: 401 })
 
   const profile = await loadProfile(email)
+  const memoryMd = await getPersonMemory(email)
 
   // Reconcile display refs against the secrets store: a ref whose key
   // is not actually on file (keys saved before the secrets store
@@ -192,6 +196,7 @@ export async function GET() {
 
   return NextResponse.json({
     profile,
+    memoryMd,
     usage: {
       freeTierLimit: FREE_TIER_HOUSE_REPLIES_PER_MONTH,
       houseRepliesUsed: usage.houseChatReplies,
@@ -287,7 +292,26 @@ export async function PUT(request: Request) {
     }
     next.charterAdditions = fields.charterAdditions
   }
+  // Memory is the person's own file, edited whole from Settings. Unlike
+  // the background saves, this write reports failure: a person deleting a
+  // line must be told if the delete did not land.
+  let memoryEdit: string | null = null
+  if ('memoryMd' in fields) {
+    if (typeof fields.memoryMd !== 'string' || fields.memoryMd.length > MAX_MEMORY_LENGTH) {
+      return badRequest(`Memory must be text under ${MAX_MEMORY_LENGTH} characters.`)
+    }
+    memoryEdit = fields.memoryMd
+  }
 
   await storeProfile(email, next)
-  return NextResponse.json({ profile: next }, { headers: { 'Cache-Control': 'no-store' } })
+  if (memoryEdit !== null && !(await savePersonMemory(email, memoryEdit))) {
+    return NextResponse.json(
+      { error: 'Your other settings saved, but the memory edit did not — please try saving again.' },
+      { status: 502, headers: { 'Cache-Control': 'no-store' } },
+    )
+  }
+  return NextResponse.json(
+    { profile: next, ...(memoryEdit !== null ? { memoryMd: memoryEdit } : {}) },
+    { headers: { 'Cache-Control': 'no-store' } },
+  )
 }

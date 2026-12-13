@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowUp, Captions, Mic, MicOff, Volume2 } from 'lucide-react'
+import { ArrowUp, Captions, Check, Copy, Mic, MicOff, Volume2 } from 'lucide-react'
 import { LogLevel, SimliClient } from 'simli-client'
 import { signIn, signOut, useSession } from 'next-auth/react'
 import { SettingsPanel } from './settings-panel'
@@ -47,6 +47,40 @@ function CaptionText({ text }: { text: string }) {
         : <span key={index}>{piece}</span>
     })}
   </>
+}
+
+// Action chips derived from Nadia's latest reply itself: a link she
+// mentioned becomes a button that opens it, and a command she gave in
+// backticks becomes a copy button — so the row under the chat bar follows
+// the conversation instead of sitting static.
+type DerivedAction =
+  | { kind: 'link'; label: string; url: string }
+  | { kind: 'copy'; label: string; text: string }
+
+const COMMAND_STARTERS = /^(npm|npx|pnpm|yarn|bun|curl|wget|wsl|git|cd|pip|pip3|node|deno|brew|sudo|irm|iwr|powershell|pwsh|winget|choco|scoop|docker)\b/
+
+function deriveActions(text: string, choiceUrls: Set<string>): DerivedAction[] {
+  const actions: DerivedAction[] = []
+  const seenUrls = new Set<string>()
+  let linkCount = 0
+  for (const match of text.matchAll(/https:\/\/[^\s)<>\]"']+/g)) {
+    const url = match[0].replace(/[.,;:]+$/, '')
+    if (seenUrls.has(url) || choiceUrls.has(url)) continue
+    seenUrls.add(url)
+    let label = 'Open link'
+    try { label = new URL(url).hostname.replace(/^www\./, '') } catch { /* keep the default label */ }
+    actions.push({ kind: 'link', label, url })
+    linkCount += 1
+    if (linkCount >= 2) break
+  }
+  for (const match of text.matchAll(/`([^`\n]{4,140})`/g)) {
+    const span = match[1].trim()
+    if (COMMAND_STARTERS.test(span)) {
+      actions.push({ kind: 'copy', label: 'Copy command', text: span })
+      break
+    }
+  }
+  return actions
 }
 
 function pcmToWav(pcm: ArrayBuffer) {
@@ -98,7 +132,7 @@ export function NadiaStage() {
   const tierNoticeShownRef = useRef(false)
   const [status, setStatus] = useState<Status>('Connecting')
   const [faceOnline, setFaceOnline] = useState(false)
-  const [captionsOn, setCaptionsOn] = useState(false)
+  const [captionsOn, setCaptionsOn] = useState(true)
   const [caption, setCaption] = useState('')
   const [isListening, setIsListening] = useState(false)
   const [isThinking, setIsThinking] = useState(false)
@@ -111,6 +145,7 @@ export function NadiaStage() {
   const [faceNotice, setFaceNotice] = useState('')
   const [memoryProposal, setMemoryProposal] = useState<MemoryProposalState | null>(null)
   const [replyChoices, setReplyChoices] = useState<ReplyChoice[]>([])
+  const [copiedAction, setCopiedAction] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const [avatarBroken, setAvatarBroken] = useState(false)
@@ -140,6 +175,25 @@ export function NadiaStage() {
       ? [...osSuggestions.filter((suggestion) => suggestion.os === visitorOs), ...osSuggestions.filter((suggestion) => suggestion.os !== visitorOs)]
       : osSuggestions),
   ]
+  // The chip row follows the conversation: Nadia's own choices first,
+  // then actions derived from her latest reply (links, commands). The
+  // static suggestion set is only the greeting state — once she has
+  // spoken, it never comes back.
+  const lastAssistant = [...messages].reverse().find((message) => message.role === 'assistant')
+  const derivedActions = lastAssistant
+    ? deriveActions(lastAssistant.content, new Set(replyChoices.flatMap((choice) => (choice.url ? [choice.url] : []))))
+    : []
+  const showStaticSuggestions = replyChoices.length === 0 && derivedActions.length === 0 && !lastAssistant
+
+  const copyAction = useCallback(async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedAction(text)
+      setTimeout(() => setCopiedAction(''), 2000)
+    } catch {
+      // Clipboard unavailable — the command stays readable in the caption.
+    }
+  }, [])
   const avatarInitials = (session?.user?.name || session?.user?.email || '?')
     .split(/\s+/)
     .map((part) => part.charAt(0))
@@ -481,7 +535,6 @@ export function NadiaStage() {
       </header>
 
       <section className="stage-content" aria-label="Conversation with Nadia">
-        {captionsOn && visibleCaption && <div className="caption-box" aria-live="polite" aria-atomic="true"><CaptionText text={visibleCaption} /></div>}
         {notice && <div className="error-note" role="status">{notice}</div>}
         {error && <div className="error-note" role="status">{error}</div>}
         {memoryProposal && (
@@ -503,13 +556,18 @@ export function NadiaStage() {
           </div>
         )}
         <div className="conversation-controls">
-          <div className="suggestions" aria-label="Suggested questions">
-            {replyChoices.length > 0
-              ? replyChoices.map((choice) => choice.url
+          {captionsOn && visibleCaption && <div className="caption-box" aria-live="polite" aria-atomic="true"><CaptionText text={visibleCaption} /></div>}
+          {(replyChoices.length > 0 || derivedActions.length > 0 || showStaticSuggestions) && (
+            <div className="suggestions" aria-label="Suggested questions">
+              {replyChoices.map((choice) => choice.url
                 ? <a key={choice.label} className="suggestion-chip suggestion-chip-link" href={choice.url} target="_blank" rel="noreferrer">{choice.label}</a>
-                : <button key={choice.label} type="button" className="suggestion-chip" disabled={isThinking} onClick={() => void sendMessage(choice.message ?? choice.label)}>{choice.label}</button>)
-              : orderedSuggestions.map((suggestion) => <button key={suggestion.label} type="button" className={`suggestion-chip ${suggestion.os && suggestion.os === visitorOs ? 'suggestion-chip-detected' : ''}`} disabled={isThinking} onClick={() => void sendMessage(suggestion.message)}>{suggestion.label}</button>)}
-          </div>
+                : <button key={choice.label} type="button" className="suggestion-chip" disabled={isThinking} onClick={() => void sendMessage(choice.message ?? choice.label)}>{choice.label}</button>)}
+              {derivedActions.map((action) => action.kind === 'link'
+                ? <a key={action.url} className="suggestion-chip suggestion-chip-link" href={action.url} target="_blank" rel="noreferrer">{action.label}</a>
+                : <button key={action.text} type="button" className="suggestion-chip" onClick={() => void copyAction(action.text)}>{copiedAction === action.text ? <><Check aria-hidden="true" /> Copied</> : <><Copy aria-hidden="true" /> {action.label}</>}</button>)}
+              {showStaticSuggestions && orderedSuggestions.map((suggestion) => <button key={suggestion.label} type="button" className={`suggestion-chip ${suggestion.os && suggestion.os === visitorOs ? 'suggestion-chip-detected' : ''}`} disabled={isThinking} onClick={() => void sendMessage(suggestion.message)}>{suggestion.label}</button>)}
+            </div>
+          )}
           <div className="voice-controls">
             <div className={`voice-bars ${isThinking ? 'bars-thinking' : ''} ${isSpeaking ? 'bars-speaking' : ''}`} role="img" aria-label={isListening ? 'Listening to your voice' : isThinking ? 'Nadia is thinking' : isSpeaking ? 'Nadia is speaking' : 'Voice activity indicator'}>
               {bars.map((level, index) => <span key={index} style={{ '--bar-level': level, '--bar-index': index } as React.CSSProperties} />)}

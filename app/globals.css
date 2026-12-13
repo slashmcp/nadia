@@ -144,21 +144,23 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
 .cc-button.cc-active { border-color: rgb(72 213 162 / 68%); color: var(--primary); }
 .stage-content { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: flex-end; padding: 1rem max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left)); pointer-events: none; }
 .caption-box {
-  align-self: center;
-  width: min(100%, 43rem);
-  margin: 0 0 1.15rem;
-  padding: 1.05rem 1.2rem;
-  border: 1px solid rgb(255 255 255 / 24%);
-  border-radius: 1.4rem;
+  width: 100%;
+  max-height: 8.25rem;
+  overflow-y: auto;
+  padding: 0.7rem 0.95rem;
+  border: 1px solid rgb(255 255 255 / 18%);
+  border-radius: 1rem;
   background: linear-gradient(155deg, rgb(38 32 28 / 42%) 0%, rgb(12 14 15 / 52%) 100%);
-  box-shadow: 0 18px 50px rgb(0 0 0 / 35%), inset 0 1px 0 rgb(255 255 255 / 20%), inset 0 -1px 0 rgb(255 255 255 / 6%);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 30%), inset 0 1px 0 rgb(255 255 255 / 16%), inset 0 -1px 0 rgb(255 255 255 / 6%);
   color: var(--foreground);
-  font-size: clamp(0.92rem, 2.2vw, 1.08rem);
+  font-size: 0.92rem;
   line-height: 1.55;
+  text-align: left;
   text-wrap: pretty;
   backdrop-filter: blur(22px) saturate(1.35);
   -webkit-backdrop-filter: blur(22px) saturate(1.35);
   pointer-events: auto;
+  scrollbar-width: thin;
 }
 .caption-box a { color: var(--primary); text-decoration: underline; text-underline-offset: 3px; }
 .error-note { align-self: center; max-width: min(100%, 34rem); margin: 0 0 0.7rem; padding: 0.55rem 0.8rem; border-radius: 0.8rem; background: var(--stage-veil); color: var(--foreground); font-size: 0.82rem; text-align: center; pointer-events: auto; }
@@ -173,7 +175,8 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
 .conversation-controls { display: flex; flex-direction: column; align-items: center; gap: 0.85rem; pointer-events: auto; }
 .suggestions { display: flex; width: 100%; flex-wrap: wrap; justify-content: center; gap: 0.55rem; padding: 0.15rem 0.1rem; scrollbar-width: none; }
 .suggestions::-webkit-scrollbar { display: none; }
-.suggestion-chip { flex: 0 0 auto; min-height: 2.4rem; padding: 0.55rem 0.82rem; border: 1px solid rgb(255 255 255 / 20%); border-radius: 999px; background: rgb(13 16 17 / 58%); color: var(--foreground); font-size: 0.78rem; cursor: pointer; backdrop-filter: blur(14px); transition: background 150ms ease, border-color 150ms ease, transform 150ms ease; }
+.suggestion-chip { display: inline-flex; align-items: center; flex: 0 0 auto; min-height: 2.4rem; padding: 0.55rem 0.82rem; border: 1px solid rgb(255 255 255 / 20%); border-radius: 999px; background: rgb(13 16 17 / 58%); color: var(--foreground); font-size: 0.78rem; cursor: pointer; backdrop-filter: blur(14px); transition: background 150ms ease, border-color 150ms ease, transform 150ms ease; }
+.suggestion-chip svg { width: 0.85rem; height: 0.85rem; margin-right: 0.32rem; }
 .suggestion-chip:hover:not(:disabled) { border-color: rgb(255 255 255 / 44%); background: rgb(13 16 17 / 78%); transform: translateY(-1px); }
 .suggestion-chip:disabled { cursor: wait; opacity: 0.62; }
 .voice-controls { position: relative; display: flex; align-items: center; justify-content: center; min-height: 5rem; }
@@ -207,7 +210,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
   .stage-photo, .stage-video { object-position: center 26%; }
   .suggestions { justify-content: center; }
   .suggestion-chip { min-height: 2.25rem; padding: 0.48rem 0.58rem; font-size: 0.69rem; }
-  .caption-box { margin-bottom: 0.75rem; }
+  .caption-box { max-height: 6.5rem; }
   .conversation-controls { gap: 0.7rem; }
 }
 /* Settings slide-over (signed-in per-person panel) */

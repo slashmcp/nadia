@@ -186,6 +186,15 @@ export async function getPersonMemory(email: string): Promise<string> {
   return (await readBlobText(email, MEMORY_FILE)) ?? ''
 }
 
+/**
+ * Replace the person's memory file with the given text. Reports success —
+ * an explicit edit from Settings (above all, a delete) must never fail
+ * silently the way a background save may.
+ */
+export async function savePersonMemory(email: string, text: string): Promise<boolean> {
+  return putBlobText(email, MEMORY_FILE, text, 'text/markdown')
+}
+
 /** The person's charter additions text, or '' when none is stored. */
 export async function getPersonCharterAdditions(email: string): Promise<string> {
   return (await readBlobText(email, CHARTER_FILE)) ?? ''

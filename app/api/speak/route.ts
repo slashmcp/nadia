@@ -54,7 +54,10 @@ export async function POST(request: Request) {
     try {
       const upstream = await fetch(`${kokoroBase.replace(/\/+$/, '')}/v1/audio/speech`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+          ...(process.env.KOKORO_API_KEY ? { authorization: `Bearer ${process.env.KOKORO_API_KEY}` } : {}),
+        },
         body: JSON.stringify({ model: 'kokoro', voice: voiceId.slice('kokoro:'.length), input: text.trim(), response_format: 'pcm' }),
         signal: AbortSignal.timeout(45000),
         cache: 'no-store',

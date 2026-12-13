@@ -38,6 +38,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
   const [clearOtariKey, setClearOtariKey] = useState(false)
   const [clearElevenlabsKey, setClearElevenlabsKey] = useState(false)
   const [mcpServers, setMcpServers] = useState<McpServerEntry[]>([])
+  const [memoryMd, setMemoryMd] = useState('')
   const [mcpName, setMcpName] = useState('')
   const [mcpUrl, setMcpUrl] = useState('')
   const [saveState, setSaveState] = useState<SaveState>('idle')
@@ -58,6 +59,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
     setClearOtariKey(false)
     setClearElevenlabsKey(false)
     setMcpServers([])
+    setMemoryMd('')
     setMcpName('')
     setMcpUrl('')
     void (async () => {
@@ -68,6 +70,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
         if (!cancelled) {
           setProfile(data.profile as PersonProfile)
           setMcpServers((data.profile as PersonProfile).mcpServers ?? [])
+          if (typeof data.memoryMd === 'string') setMemoryMd(data.memoryMd)
           if (data.usage) setUsage(data.usage as ProfileUsage)
         }
       } catch (reason) {
@@ -103,6 +106,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
       faceId: profile.faceId,
       voiceId: profile.voiceId,
       charterAdditions: profile.charterAdditions,
+      memoryMd,
       mcpServers,
     }
     if (simliKeyInput.trim()) patch.simliKeyRef = simliKeyInput.trim()
@@ -120,6 +124,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
       const data = await response.json()
       if (!response.ok || !data.profile) throw new Error(data.error || 'Could not save your settings.')
       setProfile(data.profile as PersonProfile)
+      if (typeof data.memoryMd === 'string') setMemoryMd(data.memoryMd)
       setSimliKeyInput('')
       setOtariKeyInput('')
       setElevenlabsKeyInput('')
@@ -337,7 +342,17 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
 
             <section className="settings-section" aria-labelledby="settings-memory-heading">
               <h3 id="settings-memory-heading" className="settings-section-title">Memory</h3>
-              <p className="settings-note">Your memory lives in your own file. Nadia only writes what you approve.</p>
+              <p className="settings-help">What Nadia remembers about you, in your own file. She only adds what you approve in chat — and anything written here is hers to use, so a line you delete is gone for good.</p>
+              <label className="sr-only" htmlFor="settings-memory">Your memory</label>
+              <textarea
+                id="settings-memory"
+                className="settings-textarea"
+                rows={5}
+                maxLength={8000}
+                placeholder="Nothing remembered yet."
+                value={memoryMd}
+                onChange={(event) => { setMemoryMd(event.target.value); setSaveState('idle') }}
+              />
             </section>
 
             <section className="settings-section" aria-labelledby="settings-charter-heading">
