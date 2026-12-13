@@ -17,7 +17,9 @@ async function callElevenLabs(apiKey: string, voiceId: string, text: string): Pr
     const upstream = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${voiceId}?output_format=pcm_16000`, {
       method: 'POST',
       headers: { 'xi-api-key': apiKey, 'content-type': 'application/json', accept: 'application/octet-stream' },
-      body: JSON.stringify({ text: text.trim(), model_id: 'eleven_multilingual_v2' }),
+      // Flash, not multilingual: same voices, a fraction of the time to
+      // first audio — voice conversation lives or dies on that latency.
+      body: JSON.stringify({ text: text.trim(), model_id: 'eleven_flash_v2_5' }),
       signal: AbortSignal.timeout(45000),
       cache: 'no-store',
     })

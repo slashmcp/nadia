@@ -85,6 +85,26 @@ function extractSnippet(text: string): string | null {
   return null
 }
 
+// Her voice never spells out code or URLs — the code lives in the
+// snippet box and links in the buttons below, and her sentences point
+// at them ("paste the code below"). Speech gets the text with fenced
+// blocks, code spans, and URLs removed.
+function cleanForSpeech(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`\n]*`/g, ' ')
+    .replace(/`/g, '')
+    .replace(/\[([^\]]+)\]\(https?:\/\/[^\s)]+\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
+function splitSentences(text: string): string[] {
+  const parts = text.match(/[^.!?…]+[.!?…]+["')\]]*\s*|[^.!?…]+$/g) ?? []
+  return parts.map((part) => part.trim()).filter(Boolean)
+}
+
 function pcmToWav(pcm: ArrayBuffer) {
   const samples = new Uint8Array(pcm)
   const header = new ArrayBuffer(44)
@@ -120,6 +140,14 @@ export function NadiaStage() {
   const greetingSentRef = useRef(false)
   const videoReadyRef = useRef(false)
   const tierNoticeShownRef = useRef(false)
+  // Speech pump: replies stream in and are spoken sentence by sentence.
+  // Every sentence carries the generation of the reply that produced
+  // it; bumping the generation (new message, tool-round reset, unmount)
+  // silently drops everything not yet spoken.
+  const speechGenRef = useRef(0)
+  const speechQueueRef = useRef<{ gen: number; text: string }[]>([])
+  const speechRunningRef = useRef(false)
+  const speechClearGenRef = useRef(-1)
   const [status, setStatus] = useState<Status>('Connecting')
   const [faceOnline, setFaceOnline] = useState(false)
   const [captionsOn, setCaptionsOn] = useState(true)
@@ -249,6 +277,8 @@ export function NadiaStage() {
     return () => {
       cancelled = true
       clearTimeout(deadline)
+      speechGenRef.current += 1
+      speechQueueRef.current = []
       timersRef.current.forEach(clearTimeout)
       void simliRef.current?.stop().catch(() => undefined)
       simliRef.current = null
@@ -270,67 +300,120 @@ export function NadiaStage() {
     source.buffer = audioBuffer
     source.connect(context.destination)
     playingSourceRef.current = source
-    source.start()
-    source.onended = () => {
-      setIsSpeaking(false)
-      setBars(Array(9).fill(0.14))
-    }
+    // Resolves when the sentence has actually finished playing, so the
+    // speech pump can hand over to the next sentence in order.
+    await new Promise<void>((resolve) => {
+      source.onended = () => resolve()
+      try { source.start() } catch { resolve() }
+    })
   }, [])
 
-  const speak = useCallback(async (text: string) => {
-    setCaption(text)
-    setIsThinking(true)
-    // Her voice never spells out code or URLs — the code lives in the
-    // snippet box and links in the buttons below, and her sentences point
-    // at them ("paste the code below"). Speech gets the reply with code
-    // spans, fenced blocks, and URLs removed.
-    const spokenText = text
-      .replace(/```[\s\S]*?```/g, ' ')
-      .replace(/`[^`\n]*`/g, ' ')
-      .replace(/https?:\/\/\S+/g, ' ')
-      .replace(/\s{2,}/g, ' ')
-      .trim()
-    try {
-      const response = await fetch('/api/speak', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text: spokenText || 'Here you go — it is in the box below.' }),
-      })
-      if (!response.ok) throw new Error('Speech is unavailable right now.')
-      const pcm = await response.arrayBuffer()
-      setIsThinking(false)
-      setIsSpeaking(true)
-      if (statusRef.current === 'Ready' && simliRef.current && videoReadyRef.current) {
+  // Stop everything not yet heard: queued sentences drop, the
+  // fallback player halts, and the face's audio buffer clears. A
+  // sentence already playing on the face finishes its buffer — the
+  // clear keeps it short.
+  const stopSpeech = useCallback(() => {
+    speechGenRef.current += 1
+    speechQueueRef.current = []
+    try { playingSourceRef.current?.stop() } catch { /* already stopped */ }
+    if (simliRef.current && videoReadyRef.current) {
+      try { simliRef.current.ClearBuffer() } catch { /* face went away */ }
+    }
+    setIsSpeaking(false)
+    setBars(Array(9).fill(0.14))
+  }, [])
+
+  // One sentence of speech, end to end: synthesize, then play it on
+  // the face (paced in real time) or through the fallback player.
+  const speakSentence = useCallback(async (gen: number, sentence: string) => {
+    const response = await fetch('/api/speak', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: sentence }),
+    })
+    if (!response.ok) throw new Error('Speech is unavailable right now.')
+    const pcm = await response.arrayBuffer()
+    if (gen !== speechGenRef.current) return
+    setIsThinking(false)
+    setIsSpeaking(true)
+    if (statusRef.current === 'Ready' && simliRef.current && videoReadyRef.current) {
+      if (speechClearGenRef.current !== gen) {
+        speechClearGenRef.current = gen
         simliRef.current.ClearBuffer()
-        const bytes = new Uint8Array(pcm)
-        const chunkSize = 6400
-        for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-          const chunk = bytes.slice(offset, Math.min(offset + chunkSize, bytes.length))
-          simliRef.current.sendAudioData(chunk)
-          await new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, (chunk.length / 32000) * 1000)
-            timersRef.current.push(timer)
-          })
-        }
-        const timer = setTimeout(() => {
-          setIsSpeaking(false)
-          setBars(Array(9).fill(0.14))
-        }, 600)
-        timersRef.current.push(timer)
-      } else {
-        await playPcmFallback(pcm)
       }
-    } catch {
-      setIsThinking(false)
-      setIsSpeaking(false)
-      setBars(Array(9).fill(0.14))
-      setError('I can’t play a reply just now. You can still read it in captions.')
+      const bytes = new Uint8Array(pcm)
+      const chunkSize = 6400
+      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+        if (gen !== speechGenRef.current) return
+        const chunk = bytes.slice(offset, Math.min(offset + chunkSize, bytes.length))
+        simliRef.current.sendAudioData(chunk)
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, (chunk.length / 32000) * 1000)
+          timersRef.current.push(timer)
+        })
+      }
+    } else {
+      await playPcmFallback(pcm)
     }
   }, [playPcmFallback])
+
+  // The pump drains the sentence queue in order. A failed sentence
+  // ends this reply's speech (one clear error, as before) — the text
+  // is already on screen in captions.
+  const runSpeechPump = useCallback(async () => {
+    if (speechRunningRef.current) return
+    speechRunningRef.current = true
+    try {
+      for (;;) {
+        const next = speechQueueRef.current.shift()
+        if (!next) break
+        if (next.gen !== speechGenRef.current) continue
+        try {
+          await speakSentence(next.gen, next.text)
+        } catch {
+          if (next.gen === speechGenRef.current) {
+            speechQueueRef.current = speechQueueRef.current.filter((item) => item.gen !== next.gen)
+            setIsThinking(false)
+            setError('I can’t play a reply just now. You can still read it in captions.')
+          }
+          break
+        }
+      }
+    } finally {
+      speechRunningRef.current = false
+      if (!speechQueueRef.current.length) {
+        setIsSpeaking(false)
+        setBars(Array(9).fill(0.14))
+      }
+    }
+  }, [speakSentence])
+
+  const enqueueSentence = useCallback((gen: number, sentence: string) => {
+    const clean = sentence.trim()
+    if (!clean) return
+    speechQueueRef.current.push({ gen, text: clean })
+    void runSpeechPump()
+  }, [runSpeechPump])
+
+  // Speak a complete text (the greeting): caption it and queue its
+  // sentences through the same pump the streamed replies use.
+  const speakText = useCallback((text: string) => {
+    setCaption(text)
+    const gen = speechGenRef.current
+    const sentences = splitSentences(cleanForSpeech(text))
+    if (!sentences.length) {
+      if (text.trim()) enqueueSentence(gen, 'Here you go — it is in the box below.')
+      return
+    }
+    for (const sentence of sentences) enqueueSentence(gen, sentence)
+  }, [enqueueSentence])
 
   const sendMessage = useCallback(async (text: string) => {
     const trimmed = text.trim().slice(0, 2000)
     if (!trimmed || isThinking) return
+    // A new message silences whatever the last reply still had queued.
+    stopSpeech()
+    const gen = speechGenRef.current
     setError('')
     setInput('')
     setMemoryProposal(null)
@@ -339,50 +422,159 @@ export function NadiaStage() {
     setMessages(nextMessages)
     setCaption('')
     setIsThinking(true)
+
+    const parseChoices = (raw: unknown): ReplyChoice[] => {
+      if (!Array.isArray(raw)) return []
+      const parsed: ReplyChoice[] = []
+      for (const candidate of raw) {
+        if (!candidate || typeof candidate !== 'object') continue
+        const item = candidate as Record<string, unknown>
+        if (typeof item.label !== 'string' || !item.label) continue
+        if (typeof item.url === 'string' && item.url.startsWith('https://')) parsed.push({ label: item.label, url: item.url })
+        else parsed.push({ label: item.label, message: typeof item.message === 'string' && item.message ? item.message : item.label })
+        if (parsed.length >= 4) break
+      }
+      return parsed
+    }
+    const applyTier = (tier: unknown) => {
+      const houseLeft = (tier as { houseRepliesLeft?: unknown } | undefined)?.houseRepliesLeft
+      if (typeof houseLeft === 'number' && houseLeft <= 20 && !tierNoticeShownRef.current) {
+        tierNoticeShownRef.current = true
+        setNotice('Your free chats are nearly used up — add your Otari key in Settings and Nadia keeps running on your key.')
+      }
+    }
+    const applyDone = (data: { reply: string; memoryProposal?: unknown; choices?: unknown; tier?: unknown }) => {
+      setMessages((current) => [...current, { role: 'assistant', content: data.reply }])
+      setCaption(data.reply)
+      if (typeof data.memoryProposal === 'string' && data.memoryProposal) {
+        setMemoryProposal({ text: data.memoryProposal, state: 'pending' })
+      }
+      setReplyChoices(parseChoices(data.choices))
+      applyTier(data.tier)
+    }
+
+    // Sentence drainer for the speech pump: complete sentences are cut
+    // from the streamed text as they arrive (fenced code is swallowed
+    // whole, never spoken) and queued in order.
+    let speechBuffer = ''
+    let fenceOpen = false
+    let spokeAny = false
+    const drainSpeech = (flush: boolean) => {
+      for (;;) {
+        if (fenceOpen) {
+          const close = speechBuffer.indexOf('```')
+          if (close === -1) { if (flush) speechBuffer = ''; break }
+          speechBuffer = speechBuffer.slice(close + 3)
+          fenceOpen = false
+          continue
+        }
+        if (speechBuffer.startsWith('```')) { fenceOpen = true; speechBuffer = speechBuffer.slice(3); continue }
+        const fenceAt = speechBuffer.indexOf('```')
+        const head = fenceAt === -1 ? speechBuffer : speechBuffer.slice(0, fenceAt)
+        const sentence = head.match(/^[\s\S]*?[.!?…]+["')\]]*(?=\s)/)
+        if (sentence && sentence[0].trim()) {
+          const cleaned = cleanForSpeech(sentence[0])
+          if (cleaned) { spokeAny = true; enqueueSentence(gen, cleaned) }
+          speechBuffer = speechBuffer.slice(sentence[0].length).replace(/^\s+/, '')
+          continue
+        }
+        if (fenceAt > 0) {
+          const cleaned = cleanForSpeech(head)
+          if (cleaned) { spokeAny = true; enqueueSentence(gen, cleaned) }
+          speechBuffer = speechBuffer.slice(fenceAt)
+          continue
+        }
+        break
+      }
+      if (flush) {
+        if (!fenceOpen && speechBuffer.trim()) {
+          const cleaned = cleanForSpeech(speechBuffer)
+          if (cleaned) { spokeAny = true; enqueueSentence(gen, cleaned) }
+        }
+        speechBuffer = ''
+      }
+    }
+
     try {
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ messages: nextMessages.slice(-8) }),
       })
-      const data = await response.json()
-      if (!response.ok || typeof data.reply !== 'string') {
-        // The free-tier pause is a system notice, not a reply from Nadia
-        // and not an error — she never said it.
-        if (data?.code === 'free_tier_exhausted' && typeof data.error === 'string') {
-          setIsThinking(false)
-          setNotice(data.error)
-          return
+      const contentType = response.headers.get('content-type') ?? ''
+      if (!response.ok || !response.body || !contentType.includes('application/x-ndjson')) {
+        // Errors known before generation starts arrive as plain JSON
+        // (and so does any older deployment's whole reply).
+        const data = (await response.json().catch(() => null)) as {
+          reply?: unknown; error?: unknown; code?: unknown; memoryProposal?: unknown; choices?: unknown; tier?: unknown
+        } | null
+        if (!response.ok || !data || typeof data.reply !== 'string') {
+          // The free-tier pause is a system notice, not a reply from
+          // Nadia and not an error — she never said it.
+          if (data?.code === 'free_tier_exhausted' && typeof data.error === 'string') {
+            setIsThinking(false)
+            setNotice(data.error)
+            return
+          }
+          throw new Error(typeof data?.error === 'string' && data.error ? data.error : 'Nadia is unavailable right now.')
         }
-        throw new Error(data.error || 'Nadia is unavailable right now.')
+        applyDone({ reply: data.reply, memoryProposal: data.memoryProposal, choices: data.choices, tier: data.tier })
+        speakText(data.reply)
+        if (!speechRunningRef.current && !speechQueueRef.current.length) setIsThinking(false)
+        return
       }
-      setMessages((current) => [...current, { role: 'assistant', content: data.reply }])
-      if (typeof data.memoryProposal === 'string' && data.memoryProposal) {
-        setMemoryProposal({ text: data.memoryProposal, state: 'pending' })
-      }
-      if (Array.isArray(data.choices)) {
-        const parsed: ReplyChoice[] = []
-        for (const candidate of data.choices as unknown[]) {
-          if (!candidate || typeof candidate !== 'object') continue
-          const item = candidate as Record<string, unknown>
-          if (typeof item.label !== 'string' || !item.label) continue
-          if (typeof item.url === 'string' && item.url.startsWith('https://')) parsed.push({ label: item.label, url: item.url })
-          else parsed.push({ label: item.label, message: typeof item.message === 'string' && item.message ? item.message : item.label })
-          if (parsed.length >= 4) break
+
+      // Streamed reply: deltas grow the caption and feed the speech
+      // pump sentence by sentence; a reset means a tool round followed
+      // and the partial was only a preamble — drop what is unspoken.
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let ndBuffer = ''
+      let streamed = ''
+      let sawDone = false
+      let streamError: string | null = null
+      const handleEvent = (event: Record<string, unknown>) => {
+        if (event.type === 'delta' && typeof event.text === 'string') {
+          streamed += event.text
+          setCaption(streamed)
+          speechBuffer += event.text
+          drainSpeech(false)
+        } else if (event.type === 'reset') {
+          streamed = ''
+          setCaption('')
+          speechBuffer = ''
+          fenceOpen = false
+          spokeAny = false
+          speechQueueRef.current = speechQueueRef.current.filter((item) => item.gen !== gen)
+        } else if (event.type === 'error') {
+          streamError = typeof event.error === 'string' && event.error ? event.error : 'Nadia is unavailable right now.'
+        } else if (event.type === 'done' && typeof event.reply === 'string') {
+          sawDone = true
+          applyDone({ reply: event.reply, memoryProposal: event.memoryProposal, choices: event.choices, tier: event.tier })
+          drainSpeech(true)
+          if (!spokeAny) enqueueSentence(gen, 'Here you go — it is in the box below.')
+          if (!speechRunningRef.current && !speechQueueRef.current.length) setIsThinking(false)
         }
-        setReplyChoices(parsed)
       }
-      const houseLeft = (data.tier as { houseRepliesLeft?: unknown } | undefined)?.houseRepliesLeft
-      if (typeof houseLeft === 'number' && houseLeft <= 20 && !tierNoticeShownRef.current) {
-        tierNoticeShownRef.current = true
-        setNotice('Your free chats are nearly used up — add your Otari key in Settings and Nadia keeps running on your key.')
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        ndBuffer += decoder.decode(value, { stream: true })
+        let newline = -1
+        while ((newline = ndBuffer.indexOf('\n')) >= 0) {
+          const line = ndBuffer.slice(0, newline).trim()
+          ndBuffer = ndBuffer.slice(newline + 1)
+          if (!line) continue
+          try { handleEvent(JSON.parse(line) as Record<string, unknown>) } catch { /* a torn line is skipped */ }
+        }
       }
-      await speak(data.reply)
+      if (streamError) throw new Error(streamError)
+      if (!sawDone) throw new Error('Nadia is unavailable right now.')
     } catch (reason) {
       setIsThinking(false)
       setError(reason instanceof Error ? reason.message : 'I couldn’t send that just now.')
     }
-  }, [isThinking, messages, speak])
+  }, [isThinking, messages, stopSpeech, enqueueSentence, speakText])
 
   // Memory writes only on the person's approval (charter). A decline
   // simply dismisses the proposal — nothing is written, no receipt.
@@ -412,9 +604,9 @@ export function NadiaStage() {
   useEffect(() => {
     if ((status === 'Ready' || status === 'Offline') && !greetingSentRef.current) {
       greetingSentRef.current = true
-      void speak(initialGreeting)
+      speakText(initialGreeting)
     }
-  }, [status, speak])
+  }, [status, speakText])
 
   const startRecording = useCallback(async () => {
     if (isListening || isThinking) return

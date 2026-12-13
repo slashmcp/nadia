@@ -220,89 +220,210 @@ export async function POST(request: Request) {
     } catch { /* a dead server is skipped, never fatal */ }
   }))
 
-  try {
-    const endpoint = `${baseUrl.replace(/\/+$/, '')}/chat/completions`
-    const systemContent = charter + identityNote + personContext + CHOICES_INSTRUCTIONS + SPOKEN_DELIVERY_INSTRUCTIONS + (openAiTools.length ? TOOLS_INSTRUCTIONS : '')
-    const convo: Record<string, unknown>[] = [
-      { role: 'system', content: systemContent },
-      ...messages,
-    ]
-    let rawReply: string | null = null
-    for (let round = 0; round <= 3; round += 1) {
-      const upstream = await fetch(endpoint, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${upstreamKey}`, 'content-type': 'application/json' },
-        body: JSON.stringify({
-          model: 'google/gemini-2.5-flash',
-          messages: convo,
-          temperature: 0.65,
-          max_tokens: 220,
-          ...(openAiTools.length ? { tools: openAiTools, tool_choice: 'auto' } : {}),
-        }),
-        signal: AbortSignal.timeout(25000),
-        cache: 'no-store',
-      })
-      if (!upstream.ok) {
-        if (usePersonalKey && (upstream.status === 401 || upstream.status === 403)) {
-          return NextResponse.json(
-            { error: 'Your Otari key didn’t work — check it in Settings.', code: 'personal_key_rejected' },
-            { status: 502 },
-          )
-        }
-        return NextResponse.json({ error: 'Nadia can’t reply right now. Please try again.' }, { status: 502 })
+  const endpoint = `${baseUrl.replace(/\/+$/, '')}/chat/completions`
+  const systemContent = charter + identityNote + personContext + CHOICES_INSTRUCTIONS + SPOKEN_DELIVERY_INSTRUCTIONS + (openAiTools.length ? TOOLS_INSTRUCTIONS : '')
+  const convo: Record<string, unknown>[] = [
+    { role: 'system', content: systemContent },
+    ...messages,
+  ]
+
+  // The reply streams back as NDJSON events so the stage can start
+  // speaking the first sentence while the rest is still generating:
+  //   {"type":"delta","text":…}  visible reply text (marker lines held back)
+  //   {"type":"reset"}           a tool round followed — drop the partial
+  //   {"type":"done", …}         final reply + choices/proposal/tier
+  //   {"type":"error","error":…} the reply failed mid-stream
+  // Errors that are known before generation starts (bad request, free
+  // tier spent, unreadable personal key) stay plain JSON above.
+  const encoder = new TextEncoder()
+  let clientGone = false
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (event: Record<string, unknown>) => {
+        if (clientGone) return
+        try { controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`)) } catch { clientGone = true }
       }
-      const data = await upstream.json()
-      const message = data?.choices?.[0]?.message as Record<string, unknown> | undefined
-      const toolCalls = Array.isArray(message?.tool_calls) ? (message.tool_calls as Record<string, unknown>[]) : []
-      if (toolCalls.length && round < 3) {
-        convo.push(message as Record<string, unknown>)
-        for (const call of toolCalls) {
-          const fn = (call?.function ?? {}) as Record<string, unknown>
-          const exposedName = typeof fn.name === 'string' ? fn.name : ''
-          let args: Record<string, unknown> = {}
-          try { args = JSON.parse(typeof fn.arguments === 'string' ? fn.arguments : '{}') as Record<string, unknown> } catch { args = {} }
-          const registered = toolRegistry.get(exposedName)
-          const client = registered ? clients.get(registered.serverSlug) : undefined
-          let content: string
-          if (!registered || !client) {
-            content = `That tool (${exposedName}) is not available.`
-          } else {
-            try {
-              content = await client.callTool(registered.toolName, args)
-            } catch (reason) {
-              content = `The tool failed: ${reason instanceof Error ? reason.message : 'unknown error'}. Tell the visitor what you could not check.`
+      const fail = (message: string, code?: string) => {
+        send({ type: 'error', error: message, ...(code ? { code } : {}) })
+      }
+      const finish = () => { try { controller.close() } catch { /* already closed */ } }
+      try {
+        let finalText: string | null = null
+        let finalEmitted = 0
+        for (let round = 0; round <= 3; round += 1) {
+          if (request.signal.aborted) { clientGone = true; break }
+          const upstream = await fetch(endpoint, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${upstreamKey}`, 'content-type': 'application/json' },
+            body: JSON.stringify({
+              model: 'google/gemini-2.5-flash',
+              messages: convo,
+              temperature: 0.65,
+              max_tokens: 220,
+              stream: true,
+              ...(openAiTools.length ? { tools: openAiTools, tool_choice: 'auto' } : {}),
+            }),
+            signal: AbortSignal.timeout(45000),
+            cache: 'no-store',
+          })
+          if (!upstream.ok || !upstream.body) {
+            if (usePersonalKey && (upstream.status === 401 || upstream.status === 403)) {
+              fail('Your Otari key didn’t work — check it in Settings.', 'personal_key_rejected')
+            } else {
+              fail('Nadia can’t reply right now. Please try again.')
+            }
+            finish()
+            return
+          }
+          // Consume the round's SSE stream. Text is emitted as it grows,
+          // but never into a trailing [CHOICES:]/[REMEMBER:] line that
+          // may still be forming — those are stripped before anyone
+          // sees or hears them (see safeEmitLength).
+          let roundText = ''
+          let emitted = 0
+          let sawToolDelta = false
+          const toolMap = new Map<number, { id: string; name: string; args: string }>()
+          const reader = upstream.body.getReader()
+          const decoder = new TextDecoder()
+          let sseBuffer = ''
+          let streamDone = false
+          while (!streamDone) {
+            const { done, value } = await reader.read()
+            if (done) break
+            if (clientGone) { try { await reader.cancel() } catch { /* already closed */ } finish(); return }
+            sseBuffer += decoder.decode(value, { stream: true })
+            let newline = -1
+            while ((newline = sseBuffer.indexOf('\n')) >= 0) {
+              const line = sseBuffer.slice(0, newline).trim()
+              sseBuffer = sseBuffer.slice(newline + 1)
+              if (!line.startsWith('data:')) continue
+              const dataText = line.slice(5).trim()
+              if (dataText === '[DONE]') { streamDone = true; break }
+              let chunk: { choices?: { delta?: Record<string, unknown> }[] }
+              try { chunk = JSON.parse(dataText) as typeof chunk } catch { continue }
+              const delta = chunk?.choices?.[0]?.delta
+              if (!delta) continue
+              if (typeof delta.content === 'string' && delta.content) {
+                roundText += delta.content
+                if (!sawToolDelta) {
+                  const safe = safeEmitLength(roundText)
+                  if (safe > emitted) {
+                    send({ type: 'delta', text: roundText.slice(emitted, safe) })
+                    emitted = safe
+                  }
+                }
+              }
+              if (Array.isArray(delta.tool_calls)) {
+                sawToolDelta = true
+                for (const rawCall of delta.tool_calls as Record<string, unknown>[]) {
+                  const index = typeof rawCall.index === 'number' ? rawCall.index : 0
+                  const entry = toolMap.get(index) ?? { id: '', name: '', args: '' }
+                  if (typeof rawCall.id === 'string' && rawCall.id) entry.id = rawCall.id
+                  const fn = (rawCall.function ?? {}) as Record<string, unknown>
+                  if (typeof fn.name === 'string') entry.name += fn.name
+                  if (typeof fn.arguments === 'string') entry.args += fn.arguments
+                  toolMap.set(index, entry)
+                }
+              }
             }
           }
-          convo.push({ role: 'tool', tool_call_id: typeof call?.id === 'string' ? call.id : '', content })
+          const toolCalls = [...toolMap.values()].filter((call) => call.name)
+          if (toolCalls.length && round < 3) {
+            convo.push({
+              role: 'assistant',
+              content: roundText || null,
+              tool_calls: toolCalls.map((call, index) => ({
+                id: call.id || `call_${round}_${index}`,
+                type: 'function',
+                function: { name: call.name, arguments: call.args || '{}' },
+              })),
+            })
+            for (const call of toolCalls) {
+              let args: Record<string, unknown> = {}
+              try { args = JSON.parse(call.args || '{}') as Record<string, unknown> } catch { args = {} }
+              const registered = toolRegistry.get(call.name)
+              const client = registered ? clients.get(registered.serverSlug) : undefined
+              let content: string
+              if (!registered || !client) {
+                content = `That tool (${call.name}) is not available.`
+              } else {
+                try {
+                  content = await client.callTool(registered.toolName, args)
+                } catch (reason) {
+                  content = `The tool failed: ${reason instanceof Error ? reason.message : 'unknown error'}. Tell the visitor what you could not check.`
+                }
+              }
+              convo.push({ role: 'tool', tool_call_id: call.id || '', content })
+            }
+            // Anything the visitor saw or heard from this round was a
+            // preamble to a tool call, not the reply — take it back.
+            if (emitted > 0) send({ type: 'reset' })
+            continue
+          }
+          finalText = roundText
+          finalEmitted = emitted
+          break
         }
-        continue
+        if (clientGone) { finish(); return }
+        if (finalText === null || !finalText.trim()) {
+          fail('Nadia can’t reply right now. Please try again.')
+          finish()
+          return
+        }
+        const withChoices = extractChoices(finalText.trim())
+        const { reply, proposal } = email ? extractMemoryProposal(withChoices.reply) : { reply: withChoices.reply, proposal: null }
+        const choices = withChoices.choices
+
+        // Flush whatever visible text is still held back (the tail the
+        // marker guard was protecting). Emitted offsets count into the
+        // untrimmed round text; the reply is its trimmed, marker-free
+        // form, so discount any leading whitespace the trim removed.
+        const leadingTrim = finalText.length - finalText.trimStart().length
+        const remaining = reply.slice(Math.max(0, finalEmitted - leadingTrim))
+        if (remaining) send({ type: 'delta', text: remaining })
+
+        // Only successful house-key replies count against the free
+        // tier, counted after the reply arrived and before the done
+        // event. A person on their own key is never metered.
+        let tier: { houseRepliesLeft: number } | { onPersonalKey: true } | undefined
+        if (usePersonalKey) {
+          tier = { onPersonalKey: true }
+        } else if (email) {
+          const usage = await incrementHouseChatUsage(email)
+          tier = { houseRepliesLeft: Math.max(0, FREE_TIER_HOUSE_REPLIES_PER_MONTH - usage.houseChatReplies) }
+        }
+
+        send({
+          type: 'done',
+          reply,
+          ...(proposal ? { memoryProposal: proposal } : {}),
+          ...(choices.length ? { choices } : {}),
+          ...(tier ? { tier } : {}),
+        })
+      } catch {
+        fail('Nadia can’t reply right now. Please try again.')
       }
-      rawReply = typeof message?.content === 'string' ? message.content : ''
-      break
-    }
-    if (rawReply === null || !rawReply.trim()) throw new Error('Empty reply')
-    const withChoices = extractChoices(rawReply.trim())
-    const { reply, proposal } = email ? extractMemoryProposal(withChoices.reply) : { reply: withChoices.reply, proposal: null }
-    const choices = withChoices.choices
+      finish()
+    },
+    cancel() { clientGone = true },
+  })
+  return new Response(stream, {
+    headers: { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' },
+  })
+}
 
-    // Only successful house-key replies count against the free tier,
-    // counted after the reply arrived and before responding. A person
-    // on their own key is never metered.
-    let tier: { houseRepliesLeft: number } | { onPersonalKey: true } | undefined
-    if (usePersonalKey) {
-      tier = { onPersonalKey: true }
-    } else if (email) {
-      const usage = await incrementHouseChatUsage(email)
-      tier = { houseRepliesLeft: Math.max(0, FREE_TIER_HOUSE_REPLIES_PER_MONTH - usage.houseChatReplies) }
-    }
-
-    return NextResponse.json({
-      reply,
-      ...(proposal ? { memoryProposal: proposal } : {}),
-      ...(choices.length ? { choices } : {}),
-      ...(tier ? { tier } : {}),
-    }, { headers: { 'Cache-Control': 'no-store' } })
-  } catch {
-    return NextResponse.json({ error: 'Nadia can’t reply right now. Please try again.' }, { status: 502 })
-  }
+/**
+ * How much of the round's text may be shown now. Everything is safe
+ * except a trailing bracket line that could still become a [CHOICES:]
+ * or [REMEMBER:] marker — those end the reply and are stripped, so
+ * emission stops at the line's start until the text proves otherwise.
+ */
+function safeEmitLength(text: string): number {
+  const markerStart = (tail: string) =>
+    tail.startsWith('[CHOICES:') || tail.startsWith('[REMEMBER:') ||
+    '[CHOICES:'.startsWith(tail) || '[REMEMBER:'.startsWith(tail)
+  const bracket = text.lastIndexOf('\n[')
+  if (bracket >= 0) return markerStart(text.slice(bracket + 1)) ? bracket : text.length
+  if (text.startsWith('[') && markerStart(text)) return 0
+  return text.length
 }
