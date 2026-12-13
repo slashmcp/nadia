@@ -1,40 +1,15 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowUp, Captions, Check, Copy, Mic, MicOff, Volume2 } from 'lucide-react'
+import { ArrowUp, Captions, Mic, MicOff, Volume2 } from 'lucide-react'
 import { LogLevel, SimliClient } from 'simli-client'
 import { signIn, signOut, useSession } from 'next-auth/react'
 import { SettingsPanel } from './settings-panel'
 
 type Status = 'Connecting' | 'Ready' | 'Offline'
 type Message = { role: 'user' | 'assistant'; content: string }
-type ReplyChoice = { label: string; message?: string; url?: string }
-type MemoryProposalState = { text: string; state: 'pending' | 'saving' | 'saved' | 'error' }
 
-type Suggestion = { label: string; message: string; os?: 'windows' | 'linux' | 'ios' }
-
-const baseSuggestions: Suggestion[] = [
-  { label: 'What is Glazyr', message: 'What is Glazyr?' },
-]
-
-// One tap and Nadia walks the visitor through installing Glazyr on
-// THEIR system — the front door's whole job, as a button.
-const osSuggestions: Suggestion[] = [
-  { label: 'Windows', message: "I'm on Windows — walk me through installing Glazyr, step by step.", os: 'windows' },
-  { label: 'Linux', message: "I'm on Linux — walk me through installing Glazyr, step by step.", os: 'linux' },
-  { label: 'iOS', message: "I'm on iOS — how does Glazyr work for me?", os: 'ios' },
-]
-
-function detectVisitorOs(): 'windows' | 'linux' | 'ios' | null {
-  if (typeof navigator === 'undefined') return null
-  const ua = navigator.userAgent
-  if (/iPhone|iPad|iPod/i.test(ua)) return 'ios'
-  if (/Android/i.test(ua)) return null
-  if (/Windows/i.test(ua)) return 'windows'
-  if (/Linux/i.test(ua)) return 'linux'
-  return null
-}
-
+const suggestions = ['Sell me Glazyr', 'Who are you?']
 const initialGreeting = "Hi, I'm Nadia. Ask me anything — or tap a choice below."
 
 function CaptionText({ text }: { text: string }) {
@@ -47,42 +22,6 @@ function CaptionText({ text }: { text: string }) {
         : <span key={index}>{piece}</span>
     })}
   </>
-}
-
-// Link chips derived from Nadia's latest reply itself: a site she
-// mentioned becomes a button that opens it, so the row under the chat
-// bar follows the conversation instead of sitting static. Commands and
-// code are NOT chips — they surface in the code snippet box instead
-// (see extractSnippet).
-type DerivedLink = { label: string; url: string }
-
-function deriveLinks(text: string, choiceUrls: Set<string>): DerivedLink[] {
-  const links: DerivedLink[] = []
-  const seenUrls = new Set<string>()
-  for (const match of text.matchAll(/https:\/\/[^\s)<>\]"']+/g)) {
-    const url = match[0].replace(/[.,;:]+$/, '')
-    if (seenUrls.has(url) || choiceUrls.has(url)) continue
-    seenUrls.add(url)
-    let label = 'Open link'
-    try { label = new URL(url).hostname.replace(/^www\./, '') } catch { /* keep the default label */ }
-    links.push({ label, url })
-    if (links.length >= 2) break
-  }
-  return links
-}
-
-const COMMAND_STARTERS = /^(npm|npx|pnpm|yarn|bun|curl|wget|wsl|git|cd|pip|pip3|node|deno|brew|sudo|irm|iwr|powershell|pwsh|winget|choco|scoop|docker)\b/
-
-// The code a reply carries, for the snippet box: a fenced block wins;
-// otherwise the first command-looking inline `code` span.
-function extractSnippet(text: string): string | null {
-  const fenced = text.match(/```[a-zA-Z0-9-]*\n([\s\S]*?)```/)
-  if (fenced && fenced[1].trim()) return fenced[1].trim()
-  for (const match of text.matchAll(/`([^`\n]{4,140})`/g)) {
-    const span = match[1].trim()
-    if (COMMAND_STARTERS.test(span)) return span
-  }
-  return null
 }
 
 function pcmToWav(pcm: ArrayBuffer) {
@@ -106,6 +45,18 @@ function pcmToWav(pcm: ArrayBuffer) {
   return new Blob([header, samples], { type: 'audio/wav' })
 }
 
+function meterValues(buffer: ArrayBuffer) {
+  const samples = new Int16Array(buffer)
+  const count = 9
+  const stride = Math.max(1, Math.floor(samples.length / count))
+  return Array.from({ length: count }, (_, index) => {
+    let energy = 0
+    const end = Math.min(samples.length, (index + 1) * stride)
+    for (let sample = index * stride; sample < end; sample += 1) energy += (samples[sample] / 32768) ** 2
+    return Math.max(0.12, Math.min(1, Math.sqrt(energy / Math.max(1, end - index * stride)) * 3.5))
+  })
+}
+
 export function NadiaStage() {
   const videoRef = useRef<HTMLVideoElement>(null)
   const simliAudioRef = useRef<HTMLAudioElement>(null)
@@ -119,10 +70,9 @@ export function NadiaStage() {
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([])
   const greetingSentRef = useRef(false)
   const videoReadyRef = useRef(false)
-  const tierNoticeShownRef = useRef(false)
   const [status, setStatus] = useState<Status>('Connecting')
   const [faceOnline, setFaceOnline] = useState(false)
-  const [captionsOn, setCaptionsOn] = useState(true)
+  const [captionsOn, setCaptionsOn] = useState(false)
   const [caption, setCaption] = useState('')
   const [isListening, setIsListening] = useState(false)
   const [isThinking, setIsThinking] = useState(false)
@@ -131,66 +81,9 @@ export function NadiaStage() {
   const [input, setInput] = useState('')
   const [messages, setMessages] = useState<Message[]>([])
   const [error, setError] = useState('')
-  const [notice, setNotice] = useState('')
-  const [faceNotice, setFaceNotice] = useState('')
-  const [memoryProposal, setMemoryProposal] = useState<MemoryProposalState | null>(null)
-  const [replyChoices, setReplyChoices] = useState<ReplyChoice[]>([])
-  const [copiedAction, setCopiedAction] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [accountMenuOpen, setAccountMenuOpen] = useState(false)
-  const [avatarBroken, setAvatarBroken] = useState(false)
-  const [visitorOs, setVisitorOs] = useState<'windows' | 'linux' | 'ios' | null>(null)
-  const accountMenuRef = useRef<HTMLDivElement | null>(null)
   const { data: session } = useSession()
-
-  useEffect(() => { setVisitorOs(detectVisitorOs()) }, [])
-
-  useEffect(() => {
-    if (!accountMenuOpen) return
-    const onPointerDown = (event: PointerEvent) => {
-      if (accountMenuRef.current && !accountMenuRef.current.contains(event.target as Node)) setAccountMenuOpen(false)
-    }
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') setAccountMenuOpen(false) }
-    window.addEventListener('pointerdown', onPointerDown)
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown)
-    }
-  }, [accountMenuOpen])
-
-  const orderedSuggestions: Suggestion[] = [
-    ...baseSuggestions,
-    ...(visitorOs
-      ? [...osSuggestions.filter((suggestion) => suggestion.os === visitorOs), ...osSuggestions.filter((suggestion) => suggestion.os !== visitorOs)]
-      : osSuggestions),
-  ]
-  // The chip row follows the conversation: Nadia's own choices first,
-  // then link buttons derived from her latest reply, and a code snippet
-  // box when her reply carries a command. The static suggestion set is
-  // only the greeting state — once she has spoken, it never comes back.
-  const lastAssistant = [...messages].reverse().find((message) => message.role === 'assistant')
-  const derivedLinks = lastAssistant
-    ? deriveLinks(lastAssistant.content, new Set(replyChoices.flatMap((choice) => (choice.url ? [choice.url] : []))))
-    : []
-  const snippet = lastAssistant ? extractSnippet(lastAssistant.content) : null
-  const showStaticSuggestions = replyChoices.length === 0 && !lastAssistant
-
-  const copyAction = useCallback(async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopiedAction(text)
-      setTimeout(() => setCopiedAction(''), 2000)
-    } catch {
-      // Clipboard unavailable — the command stays readable in the caption.
-    }
-  }, [])
-  const avatarInitials = (session?.user?.name || session?.user?.email || '?')
-    .split(/\s+/)
-    .map((part) => part.charAt(0))
-    .slice(0, 2)
-    .join('')
-    .toUpperCase()
+  const firstName = session?.user?.name?.split(' ')[0]
 
   const changeStatus = useCallback((next: Status) => {
     statusRef.current = next
@@ -211,15 +104,8 @@ export function NadiaStage() {
     const setup = async () => {
       try {
         const tokenResponse = await fetch('/api/face-session', { method: 'POST' })
-        const tokenData = (await tokenResponse.json().catch(() => null)) as { session_token?: string; code?: string } | null
-        if (!tokenResponse.ok) {
-          // A personal Simli key failure gets its own notice — it is the
-          // visitor's key, not a busy house face, and the copy says so.
-          if (tokenData?.code === 'personal_key_rejected') setFaceNotice('Your Simli key didn’t work — check it in Settings. Chat and voice are still ready.')
-          else if (tokenData?.code === 'personal_key_unreachable') setFaceNotice('Simli couldn’t be reached on your key — try again in a moment.')
-          throw new Error('Face session unavailable')
-        }
-        const token = tokenData?.session_token
+        if (!tokenResponse.ok) throw new Error('Face session unavailable')
+        const { session_token: token } = await tokenResponse.json()
         if (!token || cancelled || isOffline()) return
         if (!videoRef.current || !simliAudioRef.current) throw new Error('Video output unavailable')
         const client = new SimliClient(token, videoRef.current, simliAudioRef.current, null, LogLevel.ERROR)
@@ -275,26 +161,25 @@ export function NadiaStage() {
       setIsSpeaking(false)
       setBars(Array(9).fill(0.14))
     }
+    const samples = new Int16Array(pcm)
+    const step = Math.max(1, Math.floor(samples.length / 9))
+    setBars(Array.from({ length: 9 }, (_, index) => {
+      const start = index * step
+      const stop = Math.min(samples.length, start + step)
+      let energy = 0
+      for (let sample = start; sample < stop; sample += 1) energy += (samples[sample] / 32768) ** 2
+      return Math.min(1, Math.max(0.18, Math.sqrt(energy / Math.max(1, stop - start)) * 3.5))
+    }))
   }, [])
 
   const speak = useCallback(async (text: string) => {
     setCaption(text)
     setIsThinking(true)
-    // Her voice never spells out code or URLs — the code lives in the
-    // snippet box and links in the buttons below, and her sentences point
-    // at them ("paste the code below"). Speech gets the reply with code
-    // spans, fenced blocks, and URLs removed.
-    const spokenText = text
-      .replace(/```[\s\S]*?```/g, ' ')
-      .replace(/`[^`\n]*`/g, ' ')
-      .replace(/https?:\/\/\S+/g, ' ')
-      .replace(/\s{2,}/g, ' ')
-      .trim()
     try {
       const response = await fetch('/api/speak', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text: spokenText || 'Here you go — it is in the box below.' }),
+        body: JSON.stringify({ text }),
       })
       if (!response.ok) throw new Error('Speech is unavailable right now.')
       const pcm = await response.arrayBuffer()
@@ -307,6 +192,7 @@ export function NadiaStage() {
         for (let offset = 0; offset < bytes.length; offset += chunkSize) {
           const chunk = bytes.slice(offset, Math.min(offset + chunkSize, bytes.length))
           simliRef.current.sendAudioData(chunk)
+          setBars(meterValues(chunk.buffer))
           await new Promise<void>((resolve) => {
             const timer = setTimeout(resolve, (chunk.length / 32000) * 1000)
             timersRef.current.push(timer)
@@ -333,8 +219,6 @@ export function NadiaStage() {
     if (!trimmed || isThinking) return
     setError('')
     setInput('')
-    setMemoryProposal(null)
-    setReplyChoices([])
     const nextMessages: Message[] = [...messages, { role: 'user', content: trimmed }]
     setMessages(nextMessages)
     setCaption('')
@@ -346,68 +230,14 @@ export function NadiaStage() {
         body: JSON.stringify({ messages: nextMessages.slice(-8) }),
       })
       const data = await response.json()
-      if (!response.ok || typeof data.reply !== 'string') {
-        // The free-tier pause is a system notice, not a reply from Nadia
-        // and not an error — she never said it.
-        if (data?.code === 'free_tier_exhausted' && typeof data.error === 'string') {
-          setIsThinking(false)
-          setNotice(data.error)
-          return
-        }
-        throw new Error(data.error || 'Nadia is unavailable right now.')
-      }
+      if (!response.ok || typeof data.reply !== 'string') throw new Error(data.error || 'Nadia is unavailable right now.')
       setMessages((current) => [...current, { role: 'assistant', content: data.reply }])
-      if (typeof data.memoryProposal === 'string' && data.memoryProposal) {
-        setMemoryProposal({ text: data.memoryProposal, state: 'pending' })
-      }
-      if (Array.isArray(data.choices)) {
-        const parsed: ReplyChoice[] = []
-        for (const candidate of data.choices as unknown[]) {
-          if (!candidate || typeof candidate !== 'object') continue
-          const item = candidate as Record<string, unknown>
-          if (typeof item.label !== 'string' || !item.label) continue
-          if (typeof item.url === 'string' && item.url.startsWith('https://')) parsed.push({ label: item.label, url: item.url })
-          else parsed.push({ label: item.label, message: typeof item.message === 'string' && item.message ? item.message : item.label })
-          if (parsed.length >= 4) break
-        }
-        setReplyChoices(parsed)
-      }
-      const houseLeft = (data.tier as { houseRepliesLeft?: unknown } | undefined)?.houseRepliesLeft
-      if (typeof houseLeft === 'number' && houseLeft <= 20 && !tierNoticeShownRef.current) {
-        tierNoticeShownRef.current = true
-        setNotice('Your free chats are nearly used up — add your Otari key in Settings and Nadia keeps running on your key.')
-      }
       await speak(data.reply)
     } catch (reason) {
       setIsThinking(false)
       setError(reason instanceof Error ? reason.message : 'I couldn’t send that just now.')
     }
   }, [isThinking, messages, speak])
-
-  // Memory writes only on the person's approval (charter). A decline
-  // simply dismisses the proposal — nothing is written, no receipt.
-  const decideMemory = useCallback(async (approved: boolean) => {
-    if (!memoryProposal || memoryProposal.state === 'saving' || memoryProposal.state === 'saved') return
-    if (!approved) {
-      setMemoryProposal(null)
-      return
-    }
-    const text = memoryProposal.text
-    setMemoryProposal({ text, state: 'saving' })
-    try {
-      const response = await fetch('/api/memory', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text }),
-      })
-      if (!response.ok) throw new Error('Memory save failed')
-      setMemoryProposal({ text, state: 'saved' })
-      const timer = setTimeout(() => setMemoryProposal(null), 3200)
-      timersRef.current.push(timer)
-    } catch {
-      setMemoryProposal({ text, state: 'error' })
-    }
-  }, [memoryProposal])
 
   useEffect(() => {
     if ((status === 'Ready' || status === 'Offline') && !greetingSentRef.current) {
@@ -490,7 +320,7 @@ export function NadiaStage() {
       <div className="stage-photo" aria-hidden="true" />
       <video ref={videoRef} className={`stage-video ${faceOnline ? 'is-visible' : ''}`} autoPlay playsInline muted aria-hidden="true" tabIndex={-1} />
       <audio ref={simliAudioRef} autoPlay playsInline className="sr-only" />
-      {status === 'Offline' && <div className="offline-notice" role="status">{faceNotice || 'Face unavailable — chat and voice are ready.'}</div>}
+      {status === 'Offline' && <div className="offline-notice" role="status">Face unavailable — chat and voice are ready.</div>}
       <header className="stage-header">
         <div className="identity-pill">
           <span className="brand-mark" aria-hidden="true">Л</span>
@@ -500,21 +330,11 @@ export function NadiaStage() {
         </div>
         <div className="header-actions">
           {session?.user ? (
-            <div className="account-menu-wrap" ref={accountMenuRef}>
-              <button className="account-avatar-button" type="button" onClick={() => setAccountMenuOpen((value) => !value)} aria-haspopup="menu" aria-expanded={accountMenuOpen} aria-label="Your account">
-                {session.user.image && !avatarBroken ? (
-                  <img className="account-avatar" src={session.user.image} alt="" referrerPolicy="no-referrer" onError={() => setAvatarBroken(true)} />
-                ) : (
-                  <span className="account-avatar-fallback" aria-hidden="true">{avatarInitials}</span>
-                )}
-              </button>
-              {accountMenuOpen && (
-                <div className="account-menu" role="menu">
-                  <button className="account-menu-item" type="button" role="menuitem" onClick={() => { setAccountMenuOpen(false); setSettingsOpen(true) }}>Settings</button>
-                  <button className="account-menu-item" type="button" role="menuitem" onClick={() => { setAccountMenuOpen(false); void signOut() }}>Sign out</button>
-                </div>
-              )}
-            </div>
+            <>
+              {firstName && <span className="account-name">{firstName}</span>}
+              <button className="account-button" type="button" onClick={() => setSettingsOpen(true)}>Settings</button>
+              <button className="account-button" type="button" onClick={() => void signOut()}>Sign out</button>
+            </>
           ) : (
             <button className="account-button" type="button" onClick={() => void signIn('google')}>Sign in</button>
           )}
@@ -526,47 +346,14 @@ export function NadiaStage() {
       </header>
 
       <section className="stage-content" aria-label="Conversation with Nadia">
-        {notice && <div className="error-note" role="status">{notice}</div>}
+        {captionsOn && visibleCaption && <div className="caption-box" aria-live="polite" aria-atomic="true"><CaptionText text={visibleCaption} /></div>}
         {error && <div className="error-note" role="status">{error}</div>}
-        {memoryProposal && (
-          <div className="memory-proposal" role="group" aria-label="Something Nadia would like to remember">
-            {memoryProposal.state === 'saved' ? (
-              <p className="memory-proposal-text">Remembered.</p>
-            ) : (
-              <>
-                <p className="memory-proposal-text">Nadia would like to remember: <span>&ldquo;{memoryProposal.text}&rdquo;</span></p>
-                {memoryProposal.state === 'error' && <p className="memory-proposal-error">That didn&rsquo;t save — try again.</p>}
-                <div className="memory-proposal-actions">
-                  <button type="button" onClick={() => void decideMemory(true)} disabled={memoryProposal.state === 'saving'}>
-                    {memoryProposal.state === 'saving' ? 'Saving…' : 'Remember it'}
-                  </button>
-                  <button type="button" onClick={() => void decideMemory(false)} disabled={memoryProposal.state === 'saving'}>Not now</button>
-                </div>
-              </>
-            )}
-          </div>
-        )}
         <div className="conversation-controls">
-          {captionsOn && visibleCaption && <div className="caption-box" aria-live="polite" aria-atomic="true"><CaptionText text={visibleCaption} /></div>}
-          {snippet && (
-            <div className="code-snippet" role="group" aria-label="Code from Nadia">
-              <pre className="code-snippet-body"><code>{snippet}</code></pre>
-              <button type="button" className="code-snippet-copy" onClick={() => void copyAction(snippet)}>
-                {copiedAction === snippet ? <><Check aria-hidden="true" /> Copied</> : <><Copy aria-hidden="true" /> Copy</>}
-              </button>
-            </div>
-          )}
-          {(replyChoices.length > 0 || derivedLinks.length > 0 || showStaticSuggestions) && (
-            <div className="suggestions" aria-label="Suggested questions">
-              {replyChoices.map((choice) => choice.url
-                ? <a key={choice.label} className="suggestion-chip suggestion-chip-link" href={choice.url} target="_blank" rel="noreferrer">{choice.label}</a>
-                : <button key={choice.label} type="button" className="suggestion-chip" disabled={isThinking} onClick={() => void sendMessage(choice.message ?? choice.label)}>{choice.label}</button>)}
-              {derivedLinks.map((link) => <a key={link.url} className="suggestion-chip suggestion-chip-link" href={link.url} target="_blank" rel="noreferrer">{link.label}</a>)}
-              {showStaticSuggestions && orderedSuggestions.map((suggestion) => <button key={suggestion.label} type="button" className={`suggestion-chip ${suggestion.os && suggestion.os === visitorOs ? 'suggestion-chip-detected' : ''}`} disabled={isThinking} onClick={() => void sendMessage(suggestion.message)}>{suggestion.label}</button>)}
-            </div>
-          )}
+          <div className="suggestions" aria-label="Suggested questions">
+            {suggestions.map((suggestion) => <button key={suggestion} type="button" className="suggestion-chip" disabled={isThinking} onClick={() => void sendMessage(suggestion)}>{suggestion}</button>)}
+          </div>
           <div className="voice-controls">
-            <div className="voice-bars" role="img" aria-label="Microphone level — lights up only while your microphone hears you">
+            <div className={`voice-bars ${isThinking ? 'bars-thinking' : ''} ${isSpeaking ? 'bars-speaking' : ''}`} role="img" aria-label={isListening ? 'Listening to your voice' : isThinking ? 'Nadia is thinking' : isSpeaking ? 'Nadia is speaking' : 'Voice activity indicator'}>
               {bars.map((level, index) => <span key={index} style={{ '--bar-level': level, '--bar-index': index } as React.CSSProperties} />)}
             </div>
             <button
