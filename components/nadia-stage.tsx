@@ -49,38 +49,40 @@ function CaptionText({ text }: { text: string }) {
   </>
 }
 
-// Action chips derived from Nadia's latest reply itself: a link she
-// mentioned becomes a button that opens it, and a command she gave in
-// backticks becomes a copy button — so the row under the chat bar follows
-// the conversation instead of sitting static.
-type DerivedAction =
-  | { kind: 'link'; label: string; url: string }
-  | { kind: 'copy'; label: string; text: string }
+// Link chips derived from Nadia's latest reply itself: a site she
+// mentioned becomes a button that opens it, so the row under the chat
+// bar follows the conversation instead of sitting static. Commands and
+// code are NOT chips — they surface in the code snippet box instead
+// (see extractSnippet).
+type DerivedLink = { label: string; url: string }
 
-const COMMAND_STARTERS = /^(npm|npx|pnpm|yarn|bun|curl|wget|wsl|git|cd|pip|pip3|node|deno|brew|sudo|irm|iwr|powershell|pwsh|winget|choco|scoop|docker)\b/
-
-function deriveActions(text: string, choiceUrls: Set<string>): DerivedAction[] {
-  const actions: DerivedAction[] = []
+function deriveLinks(text: string, choiceUrls: Set<string>): DerivedLink[] {
+  const links: DerivedLink[] = []
   const seenUrls = new Set<string>()
-  let linkCount = 0
   for (const match of text.matchAll(/https:\/\/[^\s)<>\]"']+/g)) {
     const url = match[0].replace(/[.,;:]+$/, '')
     if (seenUrls.has(url) || choiceUrls.has(url)) continue
     seenUrls.add(url)
     let label = 'Open link'
     try { label = new URL(url).hostname.replace(/^www\./, '') } catch { /* keep the default label */ }
-    actions.push({ kind: 'link', label, url })
-    linkCount += 1
-    if (linkCount >= 2) break
+    links.push({ label, url })
+    if (links.length >= 2) break
   }
+  return links
+}
+
+const COMMAND_STARTERS = /^(npm|npx|pnpm|yarn|bun|curl|wget|wsl|git|cd|pip|pip3|node|deno|brew|sudo|irm|iwr|powershell|pwsh|winget|choco|scoop|docker)\b/
+
+// The code a reply carries, for the snippet box: a fenced block wins;
+// otherwise the first command-looking inline `code` span.
+function extractSnippet(text: string): string | null {
+  const fenced = text.match(/```[a-zA-Z0-9-]*\n([\s\S]*?)```/)
+  if (fenced && fenced[1].trim()) return fenced[1].trim()
   for (const match of text.matchAll(/`([^`\n]{4,140})`/g)) {
     const span = match[1].trim()
-    if (COMMAND_STARTERS.test(span)) {
-      actions.push({ kind: 'copy', label: 'Copy command', text: span })
-      break
-    }
+    if (COMMAND_STARTERS.test(span)) return span
   }
-  return actions
+  return null
 }
 
 function pcmToWav(pcm: ArrayBuffer) {
@@ -102,18 +104,6 @@ function pcmToWav(pcm: ArrayBuffer) {
   write(36, 'data')
   view.setUint32(40, samples.length, true)
   return new Blob([header, samples], { type: 'audio/wav' })
-}
-
-function meterValues(buffer: ArrayBuffer) {
-  const samples = new Int16Array(buffer)
-  const count = 9
-  const stride = Math.max(1, Math.floor(samples.length / count))
-  return Array.from({ length: count }, (_, index) => {
-    let energy = 0
-    const end = Math.min(samples.length, (index + 1) * stride)
-    for (let sample = index * stride; sample < end; sample += 1) energy += (samples[sample] / 32768) ** 2
-    return Math.max(0.12, Math.min(1, Math.sqrt(energy / Math.max(1, end - index * stride)) * 3.5))
-  })
 }
 
 export function NadiaStage() {
@@ -176,14 +166,15 @@ export function NadiaStage() {
       : osSuggestions),
   ]
   // The chip row follows the conversation: Nadia's own choices first,
-  // then actions derived from her latest reply (links, commands). The
-  // static suggestion set is only the greeting state — once she has
-  // spoken, it never comes back.
+  // then link buttons derived from her latest reply, and a code snippet
+  // box when her reply carries a command. The static suggestion set is
+  // only the greeting state — once she has spoken, it never comes back.
   const lastAssistant = [...messages].reverse().find((message) => message.role === 'assistant')
-  const derivedActions = lastAssistant
-    ? deriveActions(lastAssistant.content, new Set(replyChoices.flatMap((choice) => (choice.url ? [choice.url] : []))))
+  const derivedLinks = lastAssistant
+    ? deriveLinks(lastAssistant.content, new Set(replyChoices.flatMap((choice) => (choice.url ? [choice.url] : []))))
     : []
-  const showStaticSuggestions = replyChoices.length === 0 && derivedActions.length === 0 && !lastAssistant
+  const snippet = lastAssistant ? extractSnippet(lastAssistant.content) : null
+  const showStaticSuggestions = replyChoices.length === 0 && !lastAssistant
 
   const copyAction = useCallback(async (text: string) => {
     try {
@@ -284,25 +275,26 @@ export function NadiaStage() {
       setIsSpeaking(false)
       setBars(Array(9).fill(0.14))
     }
-    const samples = new Int16Array(pcm)
-    const step = Math.max(1, Math.floor(samples.length / 9))
-    setBars(Array.from({ length: 9 }, (_, index) => {
-      const start = index * step
-      const stop = Math.min(samples.length, start + step)
-      let energy = 0
-      for (let sample = start; sample < stop; sample += 1) energy += (samples[sample] / 32768) ** 2
-      return Math.min(1, Math.max(0.18, Math.sqrt(energy / Math.max(1, stop - start)) * 3.5))
-    }))
   }, [])
 
   const speak = useCallback(async (text: string) => {
     setCaption(text)
     setIsThinking(true)
+    // Her voice never spells out code or URLs — the code lives in the
+    // snippet box and links in the buttons below, and her sentences point
+    // at them ("paste the code below"). Speech gets the reply with code
+    // spans, fenced blocks, and URLs removed.
+    const spokenText = text
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/`[^`\n]*`/g, ' ')
+      .replace(/https?:\/\/\S+/g, ' ')
+      .replace(/\s{2,}/g, ' ')
+      .trim()
     try {
       const response = await fetch('/api/speak', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({ text: spokenText || 'Here you go — it is in the box below.' }),
       })
       if (!response.ok) throw new Error('Speech is unavailable right now.')
       const pcm = await response.arrayBuffer()
@@ -315,7 +307,6 @@ export function NadiaStage() {
         for (let offset = 0; offset < bytes.length; offset += chunkSize) {
           const chunk = bytes.slice(offset, Math.min(offset + chunkSize, bytes.length))
           simliRef.current.sendAudioData(chunk)
-          setBars(meterValues(chunk.buffer))
           await new Promise<void>((resolve) => {
             const timer = setTimeout(resolve, (chunk.length / 32000) * 1000)
             timersRef.current.push(timer)
@@ -557,19 +548,25 @@ export function NadiaStage() {
         )}
         <div className="conversation-controls">
           {captionsOn && visibleCaption && <div className="caption-box" aria-live="polite" aria-atomic="true"><CaptionText text={visibleCaption} /></div>}
-          {(replyChoices.length > 0 || derivedActions.length > 0 || showStaticSuggestions) && (
+          {snippet && (
+            <div className="code-snippet" role="group" aria-label="Code from Nadia">
+              <pre className="code-snippet-body"><code>{snippet}</code></pre>
+              <button type="button" className="code-snippet-copy" onClick={() => void copyAction(snippet)}>
+                {copiedAction === snippet ? <><Check aria-hidden="true" /> Copied</> : <><Copy aria-hidden="true" /> Copy</>}
+              </button>
+            </div>
+          )}
+          {(replyChoices.length > 0 || derivedLinks.length > 0 || showStaticSuggestions) && (
             <div className="suggestions" aria-label="Suggested questions">
               {replyChoices.map((choice) => choice.url
                 ? <a key={choice.label} className="suggestion-chip suggestion-chip-link" href={choice.url} target="_blank" rel="noreferrer">{choice.label}</a>
                 : <button key={choice.label} type="button" className="suggestion-chip" disabled={isThinking} onClick={() => void sendMessage(choice.message ?? choice.label)}>{choice.label}</button>)}
-              {derivedActions.map((action) => action.kind === 'link'
-                ? <a key={action.url} className="suggestion-chip suggestion-chip-link" href={action.url} target="_blank" rel="noreferrer">{action.label}</a>
-                : <button key={action.text} type="button" className="suggestion-chip" onClick={() => void copyAction(action.text)}>{copiedAction === action.text ? <><Check aria-hidden="true" /> Copied</> : <><Copy aria-hidden="true" /> {action.label}</>}</button>)}
+              {derivedLinks.map((link) => <a key={link.url} className="suggestion-chip suggestion-chip-link" href={link.url} target="_blank" rel="noreferrer">{link.label}</a>)}
               {showStaticSuggestions && orderedSuggestions.map((suggestion) => <button key={suggestion.label} type="button" className={`suggestion-chip ${suggestion.os && suggestion.os === visitorOs ? 'suggestion-chip-detected' : ''}`} disabled={isThinking} onClick={() => void sendMessage(suggestion.message)}>{suggestion.label}</button>)}
             </div>
           )}
           <div className="voice-controls">
-            <div className={`voice-bars ${isThinking ? 'bars-thinking' : ''} ${isSpeaking ? 'bars-speaking' : ''}`} role="img" aria-label={isListening ? 'Listening to your voice' : isThinking ? 'Nadia is thinking' : isSpeaking ? 'Nadia is speaking' : 'Voice activity indicator'}>
+            <div className="voice-bars" role="img" aria-label="Microphone level — lights up only while your microphone hears you">
               {bars.map((level, index) => <span key={index} style={{ '--bar-level': level, '--bar-index': index } as React.CSSProperties} />)}
             </div>
             <button
