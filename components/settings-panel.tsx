@@ -291,7 +291,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
 
             <section className="settings-section" aria-labelledby="settings-mcp-heading">
               <h3 id="settings-mcp-heading" className="settings-section-title">MCP servers</h3>
-              <p className="settings-help">Your MCP servers, saved to your Nadia. She can list them today; calling them from chat is the next build. Remote servers only (https) — no keys in this version.</p>
+              <p className="settings-help">Your MCP servers, saved to your Nadia. She can list these and call them from chat. Remote servers only (https) — servers that need a sign-in key don&rsquo;t work yet in this version.</p>
               {mcpServers.length === 0 ? (
                 <p className="settings-note">No MCP servers saved yet.</p>
               ) : (
