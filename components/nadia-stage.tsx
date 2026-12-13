@@ -145,7 +145,7 @@ export function NadiaStage() {
   // it; bumping the generation (new message, tool-round reset, unmount)
   // silently drops everything not yet spoken.
   const speechGenRef = useRef(0)
-  const speechQueueRef = useRef<{ gen: number; text: string }[]>([])
+  const speechQueueRef = useRef<{ gen: number; text: string; audio: Promise<ArrayBuffer> }[]>([])
   const speechRunningRef = useRef(false)
   const speechClearGenRef = useRef(-1)
   const [status, setStatus] = useState<Status>('Connecting')
@@ -323,16 +323,26 @@ export function NadiaStage() {
     setBars(Array(9).fill(0.14))
   }, [])
 
-  // One sentence of speech, end to end: synthesize, then play it on
-  // the face (paced in real time) or through the fallback player.
-  const speakSentence = useCallback(async (gen: number, sentence: string) => {
+  // Synthesize one sentence. Called the moment the sentence is
+  // enqueued — NOT when it reaches the front of the queue — so the
+  // next sentence's audio is already on its way while the current
+  // one plays. That overlap is what removes the pause between
+  // sentences; fetching serially inside the pump left a synthesis-
+  // sized hole of dead air after every sentence.
+  const fetchSpeechPcm = useCallback(async (sentence: string): Promise<ArrayBuffer> => {
     const response = await fetch('/api/speak', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ text: sentence }),
     })
     if (!response.ok) throw new Error('Speech is unavailable right now.')
-    const pcm = await response.arrayBuffer()
+    return response.arrayBuffer()
+  }, [])
+
+  // Play one sentence's prefetched audio on the face (paced in real
+  // time) or through the fallback player.
+  const speakSentence = useCallback(async (gen: number, audio: Promise<ArrayBuffer>) => {
+    const pcm = await audio
     if (gen !== speechGenRef.current) return
     setIsThinking(false)
     setIsSpeaking(true)
@@ -369,7 +379,7 @@ export function NadiaStage() {
         if (!next) break
         if (next.gen !== speechGenRef.current) continue
         try {
-          await speakSentence(next.gen, next.text)
+          await speakSentence(next.gen, next.audio)
         } catch {
           if (next.gen === speechGenRef.current) {
             speechQueueRef.current = speechQueueRef.current.filter((item) => item.gen !== next.gen)
@@ -391,9 +401,15 @@ export function NadiaStage() {
   const enqueueSentence = useCallback((gen: number, sentence: string) => {
     const clean = sentence.trim()
     if (!clean) return
-    speechQueueRef.current.push({ gen, text: clean })
+    // Start synthesis NOW, in parallel with whatever is playing.
+    // The no-op catch keeps an early rejection from surfacing as an
+    // unhandled rejection before the pump awaits the promise; the
+    // pump's own await still sees the failure.
+    const audio = fetchSpeechPcm(clean)
+    audio.catch(() => undefined)
+    speechQueueRef.current.push({ gen, text: clean, audio })
     void runSpeechPump()
-  }, [runSpeechPump])
+  }, [fetchSpeechPcm, runSpeechPump])
 
   // Speak a complete text (the greeting): caption it and queue its
   // sentences through the same pump the streamed replies use.
