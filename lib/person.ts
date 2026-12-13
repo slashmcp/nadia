@@ -6,6 +6,13 @@ import { createHash } from 'node:crypto'
  * MCP tools, and their charter additions. Storage lands per person under the
  * key derived from their sign-in email; profiles never mix across people.
  */
+/** One MCP server a person has saved in Settings (remote HTTP servers only — name + URL; no credentials in v1). */
+export interface McpServerEntry {
+  name: string
+  url: string
+  addedAt: string
+}
+
 export interface PersonProfile {
   /** Simli face ID for the character this person chose. */
   faceId: string
@@ -15,8 +22,12 @@ export interface PersonProfile {
   simliKeyRef: string | null
   /** Reference to the person's own Otari (LLM) API key — required once their generous free tier runs out. Never the key itself. */
   otariKeyRef: string | null
+  /** Reference to the person's own ElevenLabs API key — when present, Nadia speaks on their account instead of the house key. Never the key itself. */
+  elevenlabsKeyRef: string | null
   /** Names of the MCP tools this person has connected. */
   mcpTools: string[]
+  /** MCP servers this person has saved in Settings. */
+  mcpServers: McpServerEntry[]
   /** This person's own charter additions, layered under the charter's fences. */
   charterAdditions: string
 }
@@ -26,7 +37,9 @@ export const DEFAULT_PROFILE: PersonProfile = {
   voiceId: 'XrExE9yKIg1WjnnlVkGX', // Matilda
   simliKeyRef: null,
   otariKeyRef: null,
+  elevenlabsKeyRef: null,
   mcpTools: [],
+  mcpServers: [],
   charterAdditions: '',
 }
 
