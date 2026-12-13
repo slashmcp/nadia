@@ -84,6 +84,122 @@ function extractMemoryProposal(reply: string): { reply: string; proposal: string
   return { reply: visible || 'I’d like to remember that — the note is below.', proposal: proposal || null }
 }
 
+// Tool registry cache: handshaking every MCP server before the first
+// token cost seconds on EVERY message. Tool lists barely change, so a
+// registry is built once per server set and reused across requests
+// (10-minute TTL); the clients that listed the tools stay connected in
+// the entry, and a call that fails on a stale session reconnects and
+// retries once. Warm instances skip the handshakes entirely — the
+// cache is best-effort by design, and a cold instance simply pays the
+// build once, exactly as every request used to.
+type ToolRegistry = {
+  builtAt: number
+  openAiTools: unknown[]
+  toolRegistry: Map<string, { serverSlug: string; toolName: string }>
+  configs: Map<string, McpServerConfig>
+  clients: Map<string, McpClient>
+  callChains: Map<string, Promise<unknown>>
+}
+const REGISTRY_TTL_MS = 10 * 60 * 1000
+const registryCache = new Map<string, ToolRegistry>()
+const registryBuilds = new Map<string, Promise<ToolRegistry>>()
+
+function registryCacheKey(configs: McpServerConfig[]): string {
+  return configs
+    .map((config) => `${config.slug}|${config.url}|${config.headers ? Object.keys(config.headers).sort().join(',') : ''}`)
+    .join(';;')
+}
+
+async function buildToolRegistry(configs: McpServerConfig[]): Promise<ToolRegistry> {
+  const entry: ToolRegistry = {
+    builtAt: Date.now(),
+    openAiTools: [],
+    toolRegistry: new Map(),
+    configs: new Map(configs.map((config) => [config.slug, config])),
+    clients: new Map(),
+    callChains: new Map(),
+  }
+  await Promise.all(configs.map(async (config) => {
+    try {
+      const client = new McpClient(config)
+      await client.connect()
+      const tools = await client.listTools()
+      if (!tools.length) return
+      entry.clients.set(config.slug, client)
+      for (const tool of tools) {
+        const exposed = `${config.slug}__${tool.name}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64)
+        if (entry.toolRegistry.has(exposed)) continue
+        entry.toolRegistry.set(exposed, { serverSlug: config.slug, toolName: tool.name })
+        entry.openAiTools.push({
+          type: 'function',
+          function: {
+            name: exposed,
+            description: `[${config.name}] ${tool.description ?? tool.name}`,
+            parameters: tool.inputSchema ?? { type: 'object', properties: {} },
+          },
+        })
+      }
+    } catch { /* a dead server is skipped, never fatal */ }
+  }))
+  return entry
+}
+
+async function getToolRegistry(configs: McpServerConfig[]): Promise<ToolRegistry> {
+  const key = registryCacheKey(configs)
+  const cached = registryCache.get(key)
+  if (cached && Date.now() - cached.builtAt < REGISTRY_TTL_MS) return cached
+  const pending = registryBuilds.get(key)
+  if (pending) return pending
+  const build = buildToolRegistry(configs)
+    .then((entry) => {
+      if (registryCache.size >= 64) {
+        const oldest = registryCache.keys().next().value
+        if (oldest) registryCache.delete(oldest)
+      }
+      registryCache.set(key, entry)
+      return entry
+    })
+    .finally(() => { registryBuilds.delete(key) })
+  registryBuilds.set(key, build)
+  return build
+}
+
+/** Call a tool on the registry's warm client for its server. Calls to
+ * one server are serialized (a session is a conversation, not a
+ * crowd); a failure drops the client, reconnects, and retries once —
+ * cached sessions expire, and that must not surface to the visitor. */
+async function callRegisteredTool(
+  entry: ToolRegistry,
+  registered: { serverSlug: string; toolName: string },
+  args: Record<string, unknown>,
+): Promise<string> {
+  const attempt = async (): Promise<string> => {
+    let client = entry.clients.get(registered.serverSlug)
+    if (!client) {
+      const config = entry.configs.get(registered.serverSlug)
+      if (!config) throw new Error('tool server is not configured')
+      client = new McpClient(config)
+      await client.connect()
+      entry.clients.set(registered.serverSlug, client)
+    }
+    try {
+      return await client.callTool(registered.toolName, args)
+    } catch (reason) {
+      entry.clients.delete(registered.serverSlug)
+      const config = entry.configs.get(registered.serverSlug)
+      if (!config) throw reason
+      const fresh = new McpClient(config)
+      await fresh.connect()
+      entry.clients.set(registered.serverSlug, fresh)
+      return await fresh.callTool(registered.toolName, args)
+    }
+  }
+  const previous = entry.callChains.get(registered.serverSlug) ?? Promise.resolve()
+  const run = previous.then(attempt, attempt)
+  entry.callChains.set(registered.serverSlug, run.catch(() => undefined))
+  return run
+}
+
 export async function POST(request: Request) {
   const baseUrl = process.env.LLM_BASE_URL
   if (!baseUrl) return NextResponse.json({ error: 'Nadia’s chat service is not configured.' }, { status: 503 })
@@ -194,31 +310,8 @@ export async function POST(request: Request) {
     if (serverConfigs.some((config) => config.slug === slug)) continue
     serverConfigs.push({ slug, name: saved.name, url: saved.url })
   }
-  const clients = new Map<string, McpClient>()
-  const toolRegistry = new Map<string, { serverSlug: string; toolName: string }>()
-  const openAiTools: unknown[] = []
-  await Promise.all(serverConfigs.map(async (config) => {
-    try {
-      const client = new McpClient(config)
-      await client.connect()
-      const tools = await client.listTools()
-      if (!tools.length) return
-      clients.set(config.slug, client)
-      for (const tool of tools) {
-        const exposed = `${config.slug}__${tool.name}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64)
-        if (toolRegistry.has(exposed)) continue
-        toolRegistry.set(exposed, { serverSlug: config.slug, toolName: tool.name })
-        openAiTools.push({
-          type: 'function',
-          function: {
-            name: exposed,
-            description: `[${config.name}] ${tool.description ?? tool.name}`,
-            parameters: tool.inputSchema ?? { type: 'object', properties: {} },
-          },
-        })
-      }
-    } catch { /* a dead server is skipped, never fatal */ }
-  }))
+  const registry = await getToolRegistry(serverConfigs)
+  const openAiTools = registry.openAiTools
 
   const endpoint = `${baseUrl.replace(/\/+$/, '')}/chat/completions`
   const systemContent = charter + identityNote + personContext + CHOICES_INSTRUCTIONS + SPOKEN_DELIVERY_INSTRUCTIONS + (openAiTools.length ? TOOLS_INSTRUCTIONS : '')
@@ -341,14 +434,13 @@ export async function POST(request: Request) {
             for (const call of toolCalls) {
               let args: Record<string, unknown> = {}
               try { args = JSON.parse(call.args || '{}') as Record<string, unknown> } catch { args = {} }
-              const registered = toolRegistry.get(call.name)
-              const client = registered ? clients.get(registered.serverSlug) : undefined
+              const registered = registry.toolRegistry.get(call.name)
               let content: string
-              if (!registered || !client) {
+              if (!registered) {
                 content = `That tool (${call.name}) is not available.`
               } else {
                 try {
-                  content = await client.callTool(registered.toolName, args)
+                  content = await callRegisteredTool(registry, registered, args)
                 } catch (reason) {
                   content = `The tool failed: ${reason instanceof Error ? reason.message : 'unknown error'}. Tell the visitor what you could not check.`
                 }
