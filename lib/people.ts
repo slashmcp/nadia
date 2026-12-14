@@ -40,6 +40,15 @@ export interface PersonUsage {
   period: string
   /** ISO timestamp of the last failed mint on the person's own Simli key, or null. */
   lastMintFailedAt: string | null
+  /**
+   * Setup-nudge bookkeeping (her second job): how many times each
+   * missing ENV item has been offered, by item id. An item is offered
+   * at most twice — one ask, one soft reminder — and a decline retires
+   * it at 99. Lifetime counters: they do NOT reset with the period.
+   */
+  setupNudges: Record<string, number>
+  /** The item most recently offered, so a decline retires exactly it. */
+  setupNudgeLast: string | null
 }
 
 function currentPeriod(): string {
@@ -47,7 +56,7 @@ function currentPeriod(): string {
 }
 
 function defaultUsage(): PersonUsage {
-  return { houseChatReplies: 0, period: currentPeriod(), lastMintFailedAt: null }
+  return { houseChatReplies: 0, period: currentPeriod(), lastMintFailedAt: null, setupNudges: {}, setupNudgeLast: null }
 }
 
 function mergeUsage(value: unknown): PersonUsage {
@@ -60,6 +69,12 @@ function mergeUsage(value: unknown): PersonUsage {
   if (stored.period === usage.period && typeof stored.houseChatReplies === 'number' && stored.houseChatReplies > 0) {
     usage.houseChatReplies = Math.floor(stored.houseChatReplies)
   }
+  if (stored.setupNudges && typeof stored.setupNudges === 'object' && !Array.isArray(stored.setupNudges)) {
+    for (const [item, count] of Object.entries(stored.setupNudges)) {
+      if (typeof count === 'number' && Number.isFinite(count) && count > 0) usage.setupNudges[item] = Math.floor(count)
+    }
+  }
+  if (typeof stored.setupNudgeLast === 'string' && stored.setupNudgeLast) usage.setupNudgeLast = stored.setupNudgeLast
   return usage
 }
 
@@ -299,6 +314,24 @@ function serializeUsage<T>(email: string, work: () => Promise<T>): Promise<T> {
  * the updated usage. Only house-key replies are counted — a person on
  * their own Otari key is never metered.
  */
+/**
+ * Record a setup nudge: an offer made for a missing ENV item, or its
+ * retirement after a decline. Serialized with the other usage writes.
+ */
+export async function recordSetupNudge(email: string, item: string, mode: 'offer' | 'exhaust'): Promise<PersonUsage> {
+  return serializeUsage(email, async () => {
+    const usage = await getPersonUsage(email)
+    if (mode === 'exhaust') {
+      usage.setupNudges = { ...usage.setupNudges, [item]: 99 }
+    } else {
+      usage.setupNudges = { ...usage.setupNudges, [item]: (usage.setupNudges[item] ?? 0) + 1 }
+      usage.setupNudgeLast = item
+    }
+    await savePersonUsage(email, usage)
+    return usage
+  })
+}
+
 export async function incrementHouseChatUsage(email: string): Promise<PersonUsage> {
   return serializeUsage(email, async () => {
     const usage = await getPersonUsage(email)

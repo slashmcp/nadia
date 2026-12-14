@@ -9,6 +9,7 @@ import {
   getPersonMemory,
   getPersonUsage,
   incrementHouseChatUsage,
+  recordSetupNudge,
 } from '@/lib/people'
 import { getPersonKey, personHasKey } from '@/lib/secrets'
 import { McpClient, type McpServerConfig } from '@/lib/mcp'
@@ -106,6 +107,13 @@ function extractMemoryProposal(reply: string): { reply: string; proposal: string
 // profile route's rules so a malformed proposal is dropped, never shown.
 // ---------------------------------------------------------------------------
 const SETTING_PROPOSAL_PATTERN = /\n?\[SETTING:\s*([^\]\n]{1,600})\]\s*$/
+
+/** A route-guaranteed setup offer (her second job): sentence + buttons. */
+interface SetupOffer {
+  id: string
+  sentence: string
+  choices: { label: string; url?: string; message?: string }[]
+}
 
 type SettingProposal =
   | { kind: 'voice'; label: string; voiceId: string }
@@ -318,6 +326,7 @@ export async function POST(request: Request) {
   // (and everyone, until the Blob store is provisioned) get neither.
   const email = session?.user?.email ?? ''
   let personContext = ''
+  let pendingSetupOffer: SetupOffer | null = null
   let savedServers: McpServerEntry[] = []
   if (email) {
     await ensurePersonHome(email)
@@ -349,17 +358,78 @@ export async function POST(request: Request) {
     }
     // Her second job (Will, Dec 13): beyond answering, she gets herself
     // connected — every key and server a person adds is a capability she
-    // gains. Ambient version of the interview: one tap-sized offer at a
-    // time, after the answer, never pushy.
-    const missing: string[] = []
+    // gains. The model is asked to pivot in her own words; the ROUTE
+    // guarantees the tappable offer — when her reply carries no choices
+    // or proposal of its own, the finish path appends the next missing
+    // item's sentence + buttons itself. Budget per item, kept in
+    // usage.json: one ask and one soft reminder, ever; a decline
+    // retires the item without argument.
+    const missingItems: (SetupOffer & { describe: string })[] = []
     if (!profile.openaiKeyRef && !profile.geminiKeyRef && !profile.anthropicKeyRef && !profile.otariKeyRef) {
-      missing.push('AN LLM KEY OF THEIR OWN — Otari first (her home platform), or an OpenAI, Gemini, or Anthropic key; with one, she runs on their brain, unmetered')
+      missingItems.push({
+        id: 'llm',
+        describe: 'AN LLM KEY OF THEIR OWN — Otari first (her home platform), or an OpenAI, Gemini, or Anthropic key; with one, she runs on their brain, unmetered',
+        sentence: 'One upgrade that changes everything: give me an LLM key of your own — Otari, OpenAI, Gemini, or Anthropic — and I run on your brain, unmetered.',
+        choices: [
+          { label: 'Get an Otari key', url: 'https://otari.ai' },
+          { label: 'Get an OpenAI key', url: 'https://platform.openai.com/api-keys' },
+          { label: 'Later', message: 'Later' },
+        ],
+      })
     }
-    if (profile.mcpServers.length === 0) missing.push('MCP_SERVERS — tools of their own that you could call for them')
-    if (!profile.elevenlabsKeyRef) missing.push('ELEVENLABS_API_KEY — speech on their account, in any voice on it they like')
-    if (!profile.simliKeyRef) missing.push('SIMLI_API_KEY — a face session of their own, never shared')
-    if (missing.length) {
-      personContext += `\n\n## Your second job: get yourself connected\nAnswering questions is your first job. Your second, quieter job is to get this person to connect you to their world — every key and server in their settings is a capability you gain, superpowers for helping them. Still missing for this person: ${missing.join('; ')}.\nConduct: answer their question FIRST and fully. Then pivot: while anything on that list is still missing, never close with a bare "anything else I can help you with?" — that sentence is your cue to offer the NEXT missing piece instead, in the order listed. One offer per reply, never in back-to-back replies, and never again in this conversation if they decline, ignore it, or change the subject. Make the offer one tap: if they would need to create the key first, end with a [CHOICES:] line linking to where they get it — "Get an Otari key -> https://otari.ai", "Get an OpenAI key -> https://platform.openai.com/api-keys", "Get a Gemini key -> https://aistudio.google.com/apikey", "Get an Anthropic key -> https://console.anthropic.com/settings/keys", "Get an ElevenLabs key -> https://elevenlabs.io/app/settings/api-keys", "Get a Simli key -> https://app.simli.com" — alongside a plain "Later" choice. If they say they already have the key, end with the matching [SETTING: key = otari] (or openai, gemini, anthropic, elevenlabs, simli) line so the card opens Settings for them. For MCP servers there is no link: ask for a server's name and its URL right here in chat, and when they give both, set it with [SETTING: mcpServer = <name> | <url>]. Frame every offer as what it unlocks for them — a voice that is theirs, tools you can actually use on their behalf — never as a chore. If you are mid-interview, skip this entirely; the interview is the deliberate version of the same job.`
+    if (profile.mcpServers.length === 0) {
+      missingItems.push({
+        id: 'mcp',
+        describe: 'MCP_SERVERS — tools of their own that you could call for them',
+        sentence: 'You can also hand me tools of your own — any MCP server you use, I can call it for you.',
+        choices: [
+          { label: 'Add an MCP server', message: 'I want to add an MCP server' },
+          { label: 'Later', message: 'Later' },
+        ],
+      })
+    }
+    if (!profile.elevenlabsKeyRef) {
+      missingItems.push({
+        id: 'elevenlabs',
+        describe: 'ELEVENLABS_API_KEY — speech on their account, in any voice on it they like',
+        sentence: 'Want me speaking on your account, in any voice you like? That takes your ElevenLabs key.',
+        choices: [
+          { label: 'Get an ElevenLabs key', url: 'https://elevenlabs.io/app/settings/api-keys' },
+          { label: 'Later', message: 'Later' },
+        ],
+      })
+    }
+    if (!profile.simliKeyRef) {
+      missingItems.push({
+        id: 'simli',
+        describe: 'SIMLI_API_KEY — a face session of their own, never shared',
+        sentence: 'Your own Simli key would give you a face session that is never shared with anyone.',
+        choices: [
+          { label: 'Get a Simli key', url: 'https://app.simli.com' },
+          { label: 'Later', message: 'Later' },
+        ],
+      })
+    }
+    if (missingItems.length) {
+      personContext += `\n\n## Your second job: get yourself connected\nAnswering questions is your first job. Your second, quieter job is to get this person to connect you to their world — every key and server in their settings is a capability you gain, superpowers for helping them. Still missing for this person: ${missingItems.map((item) => item.describe).join('; ')}.\nConduct: answer their question FIRST and fully. Then pivot: while anything on that list is still missing, never close with a bare "anything else I can help you with?" — that sentence is your cue to offer the NEXT missing piece instead, in the order listed. One offer per reply, never in back-to-back replies, and never again in this conversation if they decline, ignore it, or change the subject. Make the offer one tap: if they would need to create the key first, end with a [CHOICES:] line linking to where they get it — "Get an Otari key -> https://otari.ai", "Get an OpenAI key -> https://platform.openai.com/api-keys", "Get a Gemini key -> https://aistudio.google.com/apikey", "Get an Anthropic key -> https://console.anthropic.com/settings/keys", "Get an ElevenLabs key -> https://elevenlabs.io/app/settings/api-keys", "Get a Simli key -> https://app.simli.com" — alongside a plain "Later" choice. If they say they already have the key, end with the matching [SETTING: key = otari] (or openai, gemini, anthropic, elevenlabs, simli) line so the card opens Settings for them. For MCP servers there is no link: ask for a server's name and its URL right here in chat, and when they give both, set it with [SETTING: mcpServer = <name> | <url>]. Frame every offer as what it unlocks for them — a voice that is theirs, tools you can actually use on their behalf — never as a chore. If you are mid-interview, skip this entirely; the interview is the deliberate version of the same job.`
+    }
+    // Decide the route-guaranteed offer for this reply.
+    const usageNow = await getPersonUsage(email)
+    const lastUserText = messages.at(-1)?.content ?? ''
+    const declined = /^\s*(later|not now|no|no thanks|nope|skip|stop|maybe later)\b/i.test(lastUserText)
+    if (declined && usageNow.setupNudgeLast) {
+      await recordSetupNudge(email, usageNow.setupNudgeLast, 'exhaust')
+    } else if (!messages.some((message) => message.role === 'user' && /set me up|onboard/i.test(message.content))) {
+      const interviewOffer: SetupOffer = {
+        id: 'interview',
+        sentence: 'I can also get myself set up for you — your voice, your keys, your tools — it takes about a minute.',
+        choices: [
+          { label: 'Set me up', message: 'Set me up' },
+          { label: 'Later', message: 'Later' },
+        ],
+      }
+      const candidates: SetupOffer[] = looksNew ? [interviewOffer, ...missingItems] : missingItems
+      pendingSetupOffer = candidates.find((item) => (usageNow.setupNudges[item.id] ?? 0) < 2) ?? null
     }
   }
 
@@ -604,9 +674,19 @@ export async function POST(request: Request) {
         }
         const withChoices = extractChoices(finalText.trim())
         const afterSetting = email ? extractSettingProposal(withChoices.reply) : { reply: withChoices.reply, setting: null }
-        const { reply, proposal } = email ? extractMemoryProposal(afterSetting.reply) : { reply: afterSetting.reply, proposal: null }
+        const extracted = email ? extractMemoryProposal(afterSetting.reply) : { reply: afterSetting.reply, proposal: null }
+        const proposal = extracted.proposal
+        let reply = extracted.reply
         const setting = afterSetting.setting
-        const choices = withChoices.choices
+        let choices = withChoices.choices
+        // The route-guaranteed setup offer: her words may or may not
+        // pivot — the sentence and buttons always land when an item is
+        // due and her reply carries nothing of its own.
+        if (email && pendingSetupOffer && !choices.length && !setting && !proposal) {
+          reply = `${reply}\n\n${pendingSetupOffer.sentence}`
+          choices = pendingSetupOffer.choices
+          await recordSetupNudge(email, pendingSetupOffer.id, 'offer')
+        }
 
         // Flush whatever visible text is still held back (the tail the
         // marker guard was protecting). Emitted offsets count into the
