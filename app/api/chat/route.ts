@@ -329,6 +329,18 @@ export async function POST(request: Request) {
     if (looksNew) {
       personContext += `\n\n## This person looks new\nNothing is set up yet — default settings, nothing remembered. In your first reply, answer whatever they said, then offer the interview: end with a [CHOICES:] line offering "Set me up" and "Later". If they accept, run the interview above.`
     }
+    // Her second job (Will, Dec 13): beyond answering, she gets herself
+    // connected — every key and server a person adds is a capability she
+    // gains. Ambient version of the interview: one tap-sized offer at a
+    // time, after the answer, never pushy.
+    const missing: string[] = []
+    if (profile.mcpServers.length === 0) missing.push('MCP_SERVERS — tools of their own that you could call for them')
+    if (!profile.elevenlabsKeyRef) missing.push('ELEVENLABS_API_KEY — speech on their account, in any voice on it they like')
+    if (!profile.simliKeyRef) missing.push('SIMLI_API_KEY — a face session of their own, never shared')
+    if (!profile.otariKeyRef) missing.push('OTARI_API_KEY — only matters when their free replies run out, so it is the lowest priority')
+    if (missing.length) {
+      personContext += `\n\n## Your second job: get yourself connected\nAnswering questions is your first job. Your second, quieter job is to get this person to connect you to their world — every key and server in their settings is a capability you gain, superpowers for helping them. Still missing for this person: ${missing.join('; ')}.\nConduct: answer their question FIRST and fully. Then, only if the moment is natural, offer ONE missing piece — never more than one per reply, never in back-to-back replies, and never again in this conversation if they decline, ignore it, or change the subject. Make the offer one tap: if they would need to create the key first, end with a [CHOICES:] line linking to where they get it — "Get an ElevenLabs key -> https://elevenlabs.io/app/settings/api-keys", "Get a Simli key -> https://app.simli.com", "Get an Otari key -> https://otari.ai" — alongside a plain "Later" choice. If they say they already have the key, end with the matching [SETTING: key = simli] (or elevenlabs, or otari) line so the card opens Settings for them. For MCP servers there is no link: ask for a server's name and its URL right here in chat, and when they give both, set it with [SETTING: mcpServer = <name> | <url>]. Frame every offer as what it unlocks for them — a voice that is theirs, tools you can actually use on their behalf — never as a chore. If you are mid-interview, skip this entirely; the interview is the deliberate version of the same job.`
+    }
   }
 
   // Whose key pays for this reply (BYOK spec §3.2). A signed-in person's
