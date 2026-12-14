@@ -40,7 +40,7 @@ const ONBOARDING_INSTRUCTIONS = `
 You can fill in a person's Settings by talking with them — the interview. Run it when they ask to be set up or onboarded, or when they accept your offer to do it. One question at a time, short and warm, in this order, skipping anything already set:
 1. VOICE — Kokoro Heart is the free default and already on; the other built-in voice is Matilda. Offer a [CHOICES:] line: "Keep Kokoro Heart" and "Matilda". Keeping Kokoro needs no setting. If they pick Matilda, end your reply with exactly one line: [SETTING: voiceId = XrExE9yKIg1WjnnlVkGX].
 2. HOME AND UNITS — ask where they're based and whether they think in Fahrenheit or Celsius. That is a memory, not a setting: propose it with a [REMEMBER: ...] line as usual, in its own reply.
-3. THEIR OWN KEYS — explain briefly: their own Simli key gives them a face session of their own (one face per key), their own ElevenLabs key speaks on their account, their own Otari key takes over when the free chats run out. NEVER ask anyone to paste a key in this chat — keys only ever go into the Settings form. To point them there, end a reply with [SETTING: key = simli] (or elevenlabs, or otari); the card below opens Settings for them. One key per step; ask about each separately, and let them skip. If they have an ElevenLabs key on file (they just added one, or already had one), also ask whether they want a particular ElevenLabs voice — any voice on their account, by name or by voice ID; if they name one, end with [SETTING: voice = <exactly what they said>].
+3. THEIR OWN KEYS — start with the brain: an LLM key of their own — Otari (her home platform), OpenAI, Gemini, or Anthropic — means she runs on their key, unmetered. Then their Simli key (a face session of their own, one face per key) and their ElevenLabs key (speech on their account). NEVER ask anyone to paste a key in this chat — keys only ever go into the Settings form. To point them there, end a reply with [SETTING: key = otari] (or openai, gemini, anthropic, simli, elevenlabs); the card below opens Settings for them. One key per step; ask about each separately, and let them skip. If they have an ElevenLabs key on file (they just added one, or already had one), also ask whether they want a particular ElevenLabs voice — any voice on their account, by name or by voice ID; if they name one, end with [SETTING: voice = <exactly what they said>].
 4. THEIR OWN TOOLS — ask whether they use any MCP servers of their own; if they give you a name and a URL, end with [SETTING: mcpServer = <name> | <url>].
 5. STANDING INSTRUCTIONS — ask if there is anything you should always do for them; end with [SETTING: charterAdditions = <their words, tidied into one short instruction>].
 Rules: a [SETTING: ...] line ends the reply and is the only one in it; the person taps the card below to apply it — never say a setting is saved until they have. "Skip" or "later" moves on without argument; "stop" ends the interview at once. Your face is Anna for now — if they ask about other faces, say more characters are coming.`
@@ -113,7 +113,7 @@ type SettingProposal =
   | { kind: 'face'; label: string; faceId: string }
   | { kind: 'mcpServer'; label: string; name: string; url: string }
   | { kind: 'charter'; label: string; text: string }
-  | { kind: 'key'; label: string; keyKind: 'simli' | 'elevenlabs' | 'otari' }
+  | { kind: 'key'; label: string; keyKind: 'simli' | 'elevenlabs' | 'otari' | 'openai' | 'gemini' | 'anthropic' }
 
 function extractSettingProposal(reply: string): { reply: string; setting: SettingProposal | null } {
   const match = reply.match(SETTING_PROPOSAL_PATTERN)
@@ -136,8 +136,13 @@ function extractSettingProposal(reply: string): { reply: string; setting: Settin
     const name = FACE_OPTIONS.find((option) => option.id === value)?.name ?? value
     return { reply: shown, setting: { kind: 'face', label: `Character — ${name}`, faceId: value } }
   }
-  if (field === 'key' && (value === 'simli' || value === 'elevenlabs' || value === 'otari')) {
-    const label = value === 'simli' ? 'Your Simli key' : value === 'elevenlabs' ? 'Your ElevenLabs key' : 'Your Otari key'
+  if (field === 'key' && (value === 'simli' || value === 'elevenlabs' || value === 'otari' || value === 'openai' || value === 'gemini' || value === 'anthropic')) {
+    const label = value === 'simli' ? 'Your Simli key'
+      : value === 'elevenlabs' ? 'Your ElevenLabs key'
+      : value === 'otari' ? 'Your Otari key'
+      : value === 'openai' ? 'Your OpenAI key'
+      : value === 'gemini' ? 'Your Gemini key'
+      : 'Your Anthropic key'
     return { reply: shown, setting: { kind: 'key', label, keyKind: value } }
   }
   if (field === 'mcpServer') {
@@ -275,6 +280,18 @@ async function callRegisteredTool(
   return run
 }
 
+/**
+ * LLM providers a person can bring their own key for. Each exposes an
+ * OpenAI-compatible chat endpoint, so the tool loop below speaks the
+ * same protocol to all of them; only the base URL, model, and key
+ * change. Precedence is the array order — the first key on file wins.
+ */
+const PERSONAL_LLM_PROVIDERS = [
+  { kind: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5-mini' },
+  { kind: 'anthropic', label: 'Anthropic', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-5' },
+  { kind: 'gemini', label: 'Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash' },
+] as const
+
 export async function POST(request: Request) {
   const baseUrl = process.env.LLM_BASE_URL
   if (!baseUrl) return NextResponse.json({ error: 'Nadia’s chat service is not configured.' }, { status: 503 })
@@ -325,6 +342,7 @@ export async function POST(request: Request) {
       profile.faceId === DEFAULT_PROFILE.faceId &&
       profile.voiceId === DEFAULT_PROFILE.voiceId &&
       !profile.simliKeyRef && !profile.otariKeyRef && !profile.elevenlabsKeyRef &&
+      !profile.openaiKeyRef && !profile.geminiKeyRef && !profile.anthropicKeyRef &&
       profile.mcpServers.length === 0 && !additions && !remembered
     if (looksNew) {
       personContext += `\n\n## This person looks new\nNothing is set up yet — default settings, nothing remembered. In your first reply, answer whatever they said, then offer the interview: end with a [CHOICES:] line offering "Set me up" and "Later". If they accept, run the interview above.`
@@ -334,42 +352,68 @@ export async function POST(request: Request) {
     // gains. Ambient version of the interview: one tap-sized offer at a
     // time, after the answer, never pushy.
     const missing: string[] = []
+    if (!profile.openaiKeyRef && !profile.geminiKeyRef && !profile.anthropicKeyRef && !profile.otariKeyRef) {
+      missing.push('AN LLM KEY OF THEIR OWN — Otari first (her home platform), or an OpenAI, Gemini, or Anthropic key; with one, she runs on their brain, unmetered')
+    }
     if (profile.mcpServers.length === 0) missing.push('MCP_SERVERS — tools of their own that you could call for them')
     if (!profile.elevenlabsKeyRef) missing.push('ELEVENLABS_API_KEY — speech on their account, in any voice on it they like')
     if (!profile.simliKeyRef) missing.push('SIMLI_API_KEY — a face session of their own, never shared')
-    if (!profile.otariKeyRef) missing.push('OTARI_API_KEY — only matters when their free replies run out, so it is the lowest priority')
     if (missing.length) {
-      personContext += `\n\n## Your second job: get yourself connected\nAnswering questions is your first job. Your second, quieter job is to get this person to connect you to their world — every key and server in their settings is a capability you gain, superpowers for helping them. Still missing for this person: ${missing.join('; ')}.\nConduct: answer their question FIRST and fully. Then pivot: while anything on that list is still missing, never close with a bare "anything else I can help you with?" — that sentence is your cue to offer the NEXT missing piece instead, in the order listed. One offer per reply, never in back-to-back replies, and never again in this conversation if they decline, ignore it, or change the subject. Make the offer one tap: if they would need to create the key first, end with a [CHOICES:] line linking to where they get it — "Get an ElevenLabs key -> https://elevenlabs.io/app/settings/api-keys", "Get a Simli key -> https://app.simli.com", "Get an Otari key -> https://otari.ai" — alongside a plain "Later" choice. If they say they already have the key, end with the matching [SETTING: key = simli] (or elevenlabs, or otari) line so the card opens Settings for them. For MCP servers there is no link: ask for a server's name and its URL right here in chat, and when they give both, set it with [SETTING: mcpServer = <name> | <url>]. Frame every offer as what it unlocks for them — a voice that is theirs, tools you can actually use on their behalf — never as a chore. If you are mid-interview, skip this entirely; the interview is the deliberate version of the same job.`
+      personContext += `\n\n## Your second job: get yourself connected\nAnswering questions is your first job. Your second, quieter job is to get this person to connect you to their world — every key and server in their settings is a capability you gain, superpowers for helping them. Still missing for this person: ${missing.join('; ')}.\nConduct: answer their question FIRST and fully. Then pivot: while anything on that list is still missing, never close with a bare "anything else I can help you with?" — that sentence is your cue to offer the NEXT missing piece instead, in the order listed. One offer per reply, never in back-to-back replies, and never again in this conversation if they decline, ignore it, or change the subject. Make the offer one tap: if they would need to create the key first, end with a [CHOICES:] line linking to where they get it — "Get an Otari key -> https://otari.ai", "Get an OpenAI key -> https://platform.openai.com/api-keys", "Get a Gemini key -> https://aistudio.google.com/apikey", "Get an Anthropic key -> https://console.anthropic.com/settings/keys", "Get an ElevenLabs key -> https://elevenlabs.io/app/settings/api-keys", "Get a Simli key -> https://app.simli.com" — alongside a plain "Later" choice. If they say they already have the key, end with the matching [SETTING: key = otari] (or openai, gemini, anthropic, elevenlabs, simli) line so the card opens Settings for them. For MCP servers there is no link: ask for a server's name and its URL right here in chat, and when they give both, set it with [SETTING: mcpServer = <name> | <url>]. Frame every offer as what it unlocks for them — a voice that is theirs, tools you can actually use on their behalf — never as a chore. If you are mid-interview, skip this entirely; the interview is the deliberate version of the same job.`
     }
   }
 
-  // Whose key pays for this reply (BYOK spec §3.2). A signed-in person's
-  // house-key chat is metered against the free tier; once it is spent,
-  // their own Otari key — if they saved one — pays instead. A failing
-  // personal key NEVER falls back to the house key. Anonymous chat is
-  // the front door: house key, unmetered.
+  // Whose key pays for this reply (BYOK spec §3.2, extended Dec 13).
+  // A provider key of their own (OpenAI / Anthropic / Gemini) runs from
+  // the first reply — that is the point of bringing it — through that
+  // provider's OpenAI-compatible endpoint. Otherwise the house Otari
+  // key pays, metered against the free tier; once it is spent, their
+  // own Otari key — if they saved one — pays instead. A failing personal
+  // key NEVER falls back to the house key. Anonymous chat is the front
+  // door: house key, unmetered.
   let usePersonalKey = false
   let personalKey: string | null = null
+  let personalKeyLabel = 'Otari'
+  let llmBaseUrl = baseUrl
+  let llmModel = 'google/gemini-2.5-flash'
   if (email) {
-    const [hasOtari, usage] = await Promise.all([personHasKey(email, 'otari'), getPersonUsage(email)])
-    const tierLeft = FREE_TIER_HOUSE_REPLIES_PER_MONTH - usage.houseChatReplies
-    if (tierLeft <= 0) {
-      if (!hasOtari) {
-        return NextResponse.json(
-          { error: 'You’ve used this month’s free chats. Add your Otari key in Settings and Nadia runs on your key.', code: 'free_tier_exhausted' },
-          { status: 402 },
-        )
-      }
-      personalKey = await getPersonKey(email, 'otari')
-      if (!personalKey) {
+    for (const provider of PERSONAL_LLM_PROVIDERS) {
+      if (!(await personHasKey(email, provider.kind))) continue
+      const key = await getPersonKey(email, provider.kind)
+      if (!key) {
         // On file but unreadable (e.g. the encryption secret changed):
         // the key on file cannot work — say so, never fall back.
         return NextResponse.json(
-          { error: 'Your Otari key didn’t work — check it in Settings.', code: 'personal_key_rejected' },
+          { error: `Your ${provider.label} key didn’t work — check it in Settings.`, code: 'personal_key_rejected' },
           { status: 502 },
         )
       }
+      personalKey = key
+      personalKeyLabel = provider.label
+      llmBaseUrl = provider.baseUrl
+      llmModel = provider.model
       usePersonalKey = true
+      break
+    }
+    if (!usePersonalKey) {
+      const [hasOtari, usage] = await Promise.all([personHasKey(email, 'otari'), getPersonUsage(email)])
+      const tierLeft = FREE_TIER_HOUSE_REPLIES_PER_MONTH - usage.houseChatReplies
+      if (tierLeft <= 0) {
+        if (!hasOtari) {
+          return NextResponse.json(
+            { error: 'You’ve used this month’s free chats. Add an LLM key of your own in Settings — Otari, OpenAI, Gemini, or Anthropic — and Nadia runs on your key.', code: 'free_tier_exhausted' },
+            { status: 402 },
+          )
+        }
+        personalKey = await getPersonKey(email, 'otari')
+        if (!personalKey) {
+          return NextResponse.json(
+            { error: 'Your Otari key didn’t work — check it in Settings.', code: 'personal_key_rejected' },
+            { status: 502 },
+          )
+        }
+        usePersonalKey = true
+      }
     }
   }
 
@@ -409,7 +453,7 @@ export async function POST(request: Request) {
   const registry = await getToolRegistry(serverConfigs)
   const openAiTools = registry.openAiTools
 
-  const endpoint = `${baseUrl.replace(/\/+$/, '')}/chat/completions`
+  const endpoint = `${llmBaseUrl.replace(/\/+$/, '')}/chat/completions`
   const systemContent = charter + identityNote + personContext + CHOICES_INSTRUCTIONS + SPOKEN_DELIVERY_INSTRUCTIONS + (openAiTools.length ? TOOLS_INSTRUCTIONS : '')
   const convo: Record<string, unknown>[] = [
     { role: 'system', content: systemContent },
@@ -445,7 +489,7 @@ export async function POST(request: Request) {
             method: 'POST',
             headers: { authorization: `Bearer ${upstreamKey}`, 'content-type': 'application/json' },
             body: JSON.stringify({
-              model: 'google/gemini-2.5-flash',
+              model: llmModel,
               messages: convo,
               temperature: 0.65,
               max_tokens: 220,
@@ -457,7 +501,7 @@ export async function POST(request: Request) {
           })
           if (!upstream.ok || !upstream.body) {
             if (usePersonalKey && (upstream.status === 401 || upstream.status === 403)) {
-              fail('Your Otari key didn’t work — check it in Settings.', 'personal_key_rejected')
+              fail(`Your ${personalKeyLabel} key didn’t work — check it in Settings.`, 'personal_key_rejected')
             } else {
               fail('Nadia can’t reply right now. Please try again.')
             }

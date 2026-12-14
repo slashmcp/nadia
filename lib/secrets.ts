@@ -19,7 +19,7 @@ import { personKeyFromEmail } from '@/lib/person'
  * display ref away (see app/api/profile/route.ts).
  */
 
-export type PersonKeyKind = 'simli' | 'otari' | 'elevenlabs'
+export type PersonKeyKind = 'simli' | 'otari' | 'elevenlabs' | 'openai' | 'gemini' | 'anthropic'
 
 /** Storage is not provisioned (Blob token or encryption secret missing). */
 export class SecretsNotConfiguredError extends Error {
@@ -48,7 +48,12 @@ interface SecretsFile {
   simli: StoredKey | null
   otari: StoredKey | null
   elevenlabs: StoredKey | null
+  openai: StoredKey | null
+  gemini: StoredKey | null
+  anthropic: StoredKey | null
 }
+
+const EMPTY_SECRETS_FILE: SecretsFile = { version: 1, simli: null, otari: null, elevenlabs: null, openai: null, gemini: null, anthropic: null }
 
 const SECRETS_FILE = 'secrets.json'
 const IV_BYTES = 12
@@ -101,19 +106,26 @@ function decryptValue(key: Buffer, stored: StoredKey): string | null {
 }
 
 function parseSecretsFile(text: string): SecretsFile {
-  const empty: SecretsFile = { version: 1, simli: null, otari: null, elevenlabs: null }
   try {
     const value = JSON.parse(text) as Partial<SecretsFile>
-    if (!value || typeof value !== 'object') return empty
+    if (!value || typeof value !== 'object') return EMPTY_SECRETS_FILE
     const entry = (candidate: unknown): StoredKey | null => {
       if (!candidate || typeof candidate !== 'object') return null
       const item = candidate as Partial<StoredKey>
       if (typeof item.ciphertext !== 'string' || typeof item.iv !== 'string') return null
       return { ciphertext: item.ciphertext, iv: item.iv, savedAt: typeof item.savedAt === 'string' ? item.savedAt : '' }
     }
-    return { version: 1, simli: entry(value.simli), otari: entry(value.otari), elevenlabs: entry(value.elevenlabs) }
+    return {
+      version: 1,
+      simli: entry(value.simli),
+      otari: entry(value.otari),
+      elevenlabs: entry(value.elevenlabs),
+      openai: entry(value.openai),
+      gemini: entry(value.gemini),
+      anthropic: entry(value.anthropic),
+    }
   } catch {
-    return empty
+    return EMPTY_SECRETS_FILE
   }
 }
 
@@ -176,7 +188,7 @@ export async function getPersonKey(email: string, kind: PersonKeyKind): Promise<
 export async function savePersonKey(email: string, kind: PersonKeyKind, rawKey: string): Promise<void> {
   const key = masterKey()
   if (!blobConfigured() || !key) throw new SecretsNotConfiguredError()
-  const file = (await readSecretsFile(email)) ?? { version: 1, simli: null, otari: null, elevenlabs: null }
+  const file = (await readSecretsFile(email)) ?? { ...EMPTY_SECRETS_FILE }
   file[kind] = encryptValue(key, rawKey)
   await writeSecretsFile(email, file)
 }

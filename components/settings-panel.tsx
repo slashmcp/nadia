@@ -34,9 +34,15 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
   const [simliKeyInput, setSimliKeyInput] = useState('')
   const [otariKeyInput, setOtariKeyInput] = useState('')
   const [elevenlabsKeyInput, setElevenlabsKeyInput] = useState('')
+  const [openaiKeyInput, setOpenaiKeyInput] = useState('')
+  const [geminiKeyInput, setGeminiKeyInput] = useState('')
+  const [anthropicKeyInput, setAnthropicKeyInput] = useState('')
   const [clearSimliKey, setClearSimliKey] = useState(false)
   const [clearOtariKey, setClearOtariKey] = useState(false)
   const [clearElevenlabsKey, setClearElevenlabsKey] = useState(false)
+  const [clearOpenaiKey, setClearOpenaiKey] = useState(false)
+  const [clearGeminiKey, setClearGeminiKey] = useState(false)
+  const [clearAnthropicKey, setClearAnthropicKey] = useState(false)
   const [mcpServers, setMcpServers] = useState<McpServerEntry[]>([])
   const [memoryMd, setMemoryMd] = useState('')
   const [mcpName, setMcpName] = useState('')
@@ -56,9 +62,15 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
     setSimliKeyInput('')
     setOtariKeyInput('')
     setElevenlabsKeyInput('')
+    setOpenaiKeyInput('')
+    setGeminiKeyInput('')
+    setAnthropicKeyInput('')
     setClearSimliKey(false)
     setClearOtariKey(false)
     setClearElevenlabsKey(false)
+    setClearOpenaiKey(false)
+    setClearGeminiKey(false)
+    setClearAnthropicKey(false)
     setMcpServers([])
     setMemoryMd('')
     setMcpName('')
@@ -117,6 +129,12 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
     else if (clearOtariKey) patch.otariKeyRef = null
     if (elevenlabsKeyInput.trim()) patch.elevenlabsKeyRef = elevenlabsKeyInput.trim()
     else if (clearElevenlabsKey) patch.elevenlabsKeyRef = null
+    if (openaiKeyInput.trim()) patch.openaiKeyRef = openaiKeyInput.trim()
+    else if (clearOpenaiKey) patch.openaiKeyRef = null
+    if (geminiKeyInput.trim()) patch.geminiKeyRef = geminiKeyInput.trim()
+    else if (clearGeminiKey) patch.geminiKeyRef = null
+    if (anthropicKeyInput.trim()) patch.anthropicKeyRef = anthropicKeyInput.trim()
+    else if (clearAnthropicKey) patch.anthropicKeyRef = null
     try {
       const response = await fetch('/api/profile', {
         method: 'PUT',
@@ -130,15 +148,21 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
       setSimliKeyInput('')
       setOtariKeyInput('')
       setElevenlabsKeyInput('')
+      setOpenaiKeyInput('')
+      setGeminiKeyInput('')
+      setAnthropicKeyInput('')
       setClearSimliKey(false)
       setClearOtariKey(false)
       setClearElevenlabsKey(false)
+      setClearOpenaiKey(false)
+      setClearGeminiKey(false)
+      setClearAnthropicKey(false)
       setSaveState('saved')
     } catch (reason) {
       setSaveState('error')
       setSaveError(reason instanceof Error ? reason.message : 'Could not save your settings.')
     }
-  }, [profile, saveState, simliKeyInput, otariKeyInput, elevenlabsKeyInput, clearSimliKey, clearOtariKey, clearElevenlabsKey, mcpServers])
+  }, [profile, saveState, simliKeyInput, otariKeyInput, elevenlabsKeyInput, openaiKeyInput, geminiKeyInput, anthropicKeyInput, clearSimliKey, clearOtariKey, clearElevenlabsKey, clearOpenaiKey, clearGeminiKey, clearAnthropicKey, mcpServers])
 
   const addMcpServer = useCallback(() => {
     const name = mcpName.trim()
@@ -156,6 +180,9 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
   const simliRef = clearSimliKey ? null : profile?.simliKeyRef ?? null
   const otariRef = clearOtariKey ? null : profile?.otariKeyRef ?? null
   const elevenlabsRef = clearElevenlabsKey ? null : profile?.elevenlabsKeyRef ?? null
+  const openaiRef = clearOpenaiKey ? null : profile?.openaiKeyRef ?? null
+  const geminiRef = clearGeminiKey ? null : profile?.geminiKeyRef ?? null
+  const anthropicRef = clearAnthropicKey ? null : profile?.anthropicKeyRef ?? null
 
   return (
     <div className="settings-overlay">
@@ -264,6 +291,72 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
               </div>
               {!simliRef && <p className="env-hint">Your own face session. <a className="settings-key-link" href="https://app.simli.com" target="_blank" rel="noreferrer">Get one</a></p>}
               {simliRef && usage?.lastMintFailedAt && !clearSimliKey && <p className="env-hint">Last face check failed — paste a fresh key.</p>}
+            </div>
+
+            <div className="env-row">
+              <span className="env-key">
+                <label htmlFor="settings-openai-key">OPENAI_API_KEY</label>
+                {profile.openaiKeyRef && !clearOpenaiKey && (
+                  <button className="settings-link-button" type="button" onClick={() => { setClearOpenaiKey(true); setOpenaiKeyInput(''); setSaveState('idle') }}>Remove</button>
+                )}
+              </span>
+              <div className="env-value">
+                <span className="env-state">{clearOpenaiKey ? 'will be removed on save' : keyRefLabel(openaiRef)}</span>
+                <input
+                  id="settings-openai-key"
+                  className="env-input"
+                  type="password"
+                  autoComplete="off"
+                  placeholder={openaiRef ? 'paste to replace' : 'paste key'}
+                  value={openaiKeyInput}
+                  onChange={(event) => { setOpenaiKeyInput(event.target.value); setClearOpenaiKey(false); setSaveState('idle') }}
+                />
+              </div>
+              {!openaiRef && <p className="env-hint">Her brain, on your OpenAI account. <a className="settings-key-link" href="https://platform.openai.com/api-keys" target="_blank" rel="noreferrer">Get one</a></p>}
+            </div>
+
+            <div className="env-row">
+              <span className="env-key">
+                <label htmlFor="settings-gemini-key">GEMINI_API_KEY</label>
+                {profile.geminiKeyRef && !clearGeminiKey && (
+                  <button className="settings-link-button" type="button" onClick={() => { setClearGeminiKey(true); setGeminiKeyInput(''); setSaveState('idle') }}>Remove</button>
+                )}
+              </span>
+              <div className="env-value">
+                <span className="env-state">{clearGeminiKey ? 'will be removed on save' : keyRefLabel(geminiRef)}</span>
+                <input
+                  id="settings-gemini-key"
+                  className="env-input"
+                  type="password"
+                  autoComplete="off"
+                  placeholder={geminiRef ? 'paste to replace' : 'paste key'}
+                  value={geminiKeyInput}
+                  onChange={(event) => { setGeminiKeyInput(event.target.value); setClearGeminiKey(false); setSaveState('idle') }}
+                />
+              </div>
+              {!geminiRef && <p className="env-hint">Her brain, on your Google AI account. <a className="settings-key-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Get one</a></p>}
+            </div>
+
+            <div className="env-row">
+              <span className="env-key">
+                <label htmlFor="settings-anthropic-key">ANTHROPIC_API_KEY</label>
+                {profile.anthropicKeyRef && !clearAnthropicKey && (
+                  <button className="settings-link-button" type="button" onClick={() => { setClearAnthropicKey(true); setAnthropicKeyInput(''); setSaveState('idle') }}>Remove</button>
+                )}
+              </span>
+              <div className="env-value">
+                <span className="env-state">{clearAnthropicKey ? 'will be removed on save' : keyRefLabel(anthropicRef)}</span>
+                <input
+                  id="settings-anthropic-key"
+                  className="env-input"
+                  type="password"
+                  autoComplete="off"
+                  placeholder={anthropicRef ? 'paste to replace' : 'paste key'}
+                  value={anthropicKeyInput}
+                  onChange={(event) => { setAnthropicKeyInput(event.target.value); setClearAnthropicKey(false); setSaveState('idle') }}
+                />
+              </div>
+              {!anthropicRef && <p className="env-hint">Her brain, on your Anthropic account. <a className="settings-key-link" href="https://console.anthropic.com/settings/keys" target="_blank" rel="noreferrer">Get one</a></p>}
             </div>
 
             <div className="env-row">

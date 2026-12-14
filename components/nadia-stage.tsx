@@ -20,7 +20,7 @@ type SettingProposal = {
   name?: string
   url?: string
   text?: string
-  keyKind?: 'simli' | 'elevenlabs' | 'otari'
+  keyKind?: 'simli' | 'elevenlabs' | 'otari' | 'openai' | 'gemini' | 'anthropic'
 }
 type SettingProposalState = { setting: SettingProposal; state: 'pending' | 'saving' | 'saved' | 'error'; errorText?: string }
 
@@ -471,7 +471,7 @@ export function NadiaStage() {
       const houseLeft = (tier as { houseRepliesLeft?: unknown } | undefined)?.houseRepliesLeft
       if (typeof houseLeft === 'number' && houseLeft <= 20 && !tierNoticeShownRef.current) {
         tierNoticeShownRef.current = true
-        setNotice('Your free chats are nearly used up — add your Otari key in Settings and Nadia keeps running on your key.')
+        setNotice('Your free chats are nearly used up — add an LLM key of your own in Settings (Otari, OpenAI, Gemini, or Anthropic) and Nadia keeps running on your key.')
       }
     }
     const applyDone = (data: { reply: string; memoryProposal?: unknown; settingProposal?: unknown; choices?: unknown; tier?: unknown }) => {

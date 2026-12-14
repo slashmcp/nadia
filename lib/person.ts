@@ -24,6 +24,12 @@ export interface PersonProfile {
   otariKeyRef: string | null
   /** Reference to the person's own ElevenLabs API key — when present, Nadia speaks on their account instead of the house key. Never the key itself. */
   elevenlabsKeyRef: string | null
+  /** Reference to the person's own OpenAI API key — when present, Nadia's chat runs on it. Never the key itself. */
+  openaiKeyRef: string | null
+  /** Reference to the person's own Gemini (Google AI) API key — when present, Nadia's chat runs on it. Never the key itself. */
+  geminiKeyRef: string | null
+  /** Reference to the person's own Anthropic API key — when present, Nadia's chat runs on it. Never the key itself. */
+  anthropicKeyRef: string | null
   /** Names of the MCP tools this person has connected. */
   mcpTools: string[]
   /** MCP servers this person has saved in Settings. */
@@ -38,6 +44,9 @@ export const DEFAULT_PROFILE: PersonProfile = {
   simliKeyRef: null,
   otariKeyRef: null,
   elevenlabsKeyRef: null,
+  openaiKeyRef: null,
+  geminiKeyRef: null,
+  anthropicKeyRef: null,
   mcpTools: [],
   mcpServers: [],
   charterAdditions: '',

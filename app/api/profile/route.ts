@@ -95,6 +95,26 @@ async function validateOtariKey(rawKey: string): Promise<'ok' | 'rejected' | 'un
   }
 }
 
+/** Prove a candidate LLM provider key authenticates (model list only — spends nothing). */
+async function validateProviderKey(kind: 'openai' | 'gemini' | 'anthropic', rawKey: string): Promise<'ok' | 'rejected' | 'unreachable'> {
+  try {
+    const url = kind === 'openai'
+      ? 'https://api.openai.com/v1/models'
+      : kind === 'gemini'
+        ? 'https://generativelanguage.googleapis.com/v1beta/openai/models'
+        : 'https://api.anthropic.com/v1/models'
+    const headers: Record<string, string> = kind === 'anthropic'
+      ? { 'x-api-key': rawKey, 'anthropic-version': '2023-06-01' }
+      : { authorization: `Bearer ${rawKey}` }
+    const response = await fetch(url, { headers, signal: AbortSignal.timeout(10000), cache: 'no-store' })
+    if (response.ok) return 'ok'
+    if (response.status === 401 || response.status === 403) return 'rejected'
+    return 'unreachable'
+  } catch {
+    return 'unreachable'
+  }
+}
+
 /** Prove a candidate ElevenLabs key authenticates (reads the account's own user record; generates no speech, spends no characters). */
 async function validateElevenLabsKey(rawKey: string): Promise<'ok' | 'rejected' | 'unreachable'> {
   try {
@@ -180,6 +200,12 @@ async function planKeyChange(
     if (verdict === 'rejected') return { response: badRequest('Your ElevenLabs key was not accepted — check it and try again.') }
     if (verdict === 'unreachable') return { response: badRequest('Couldn’t check that key — try again.') }
   }
+  if (kind === 'openai' || kind === 'gemini' || kind === 'anthropic') {
+    const label = kind === 'openai' ? 'OpenAI' : kind === 'gemini' ? 'Gemini' : 'Anthropic'
+    const verdict = await validateProviderKey(kind, trimmed)
+    if (verdict === 'rejected') return { response: badRequest(`Your ${label} key was not accepted — check it and try again.`) }
+    if (verdict === 'unreachable') return { response: badRequest('Couldn’t check that key — try again.') }
+  }
   return { plan: { action: 'save', rawKey: trimmed } }
 }
 
@@ -214,16 +240,22 @@ export async function GET() {
   // is not actually on file (keys saved before the secrets store
   // existed kept only the note; a lost encryption secret has the same
   // effect) is cleared, so the panel tells the truth.
-  const [simliOnFile, otariOnFile, elevenlabsOnFile, usage] = await Promise.all([
+  const [simliOnFile, otariOnFile, elevenlabsOnFile, openaiOnFile, geminiOnFile, anthropicOnFile, usage] = await Promise.all([
     personHasKey(email, 'simli'),
     personHasKey(email, 'otari'),
     personHasKey(email, 'elevenlabs'),
+    personHasKey(email, 'openai'),
+    personHasKey(email, 'gemini'),
+    personHasKey(email, 'anthropic'),
     getPersonUsage(email),
   ])
   let reconciled = false
   if (profile.simliKeyRef && !simliOnFile) { profile.simliKeyRef = null; reconciled = true }
   if (profile.otariKeyRef && !otariOnFile) { profile.otariKeyRef = null; reconciled = true }
   if (profile.elevenlabsKeyRef && !elevenlabsOnFile) { profile.elevenlabsKeyRef = null; reconciled = true }
+  if (profile.openaiKeyRef && !openaiOnFile) { profile.openaiKeyRef = null; reconciled = true }
+  if (profile.geminiKeyRef && !geminiOnFile) { profile.geminiKeyRef = null; reconciled = true }
+  if (profile.anthropicKeyRef && !anthropicOnFile) { profile.anthropicKeyRef = null; reconciled = true }
   if (reconciled) await savePersonProfile(email, profile)
 
   return NextResponse.json({
@@ -296,6 +328,18 @@ export async function PUT(request: Request) {
     const outcome = await executeKeyChange(email, 'elevenlabs', elevenlabsPlan.plan, next.elevenlabsKeyRef)
     if ('response' in outcome) return outcome.response
     next.elevenlabsKeyRef = outcome.ref
+  }
+  // LLM provider keys (OpenAI / Gemini / Anthropic): same plan-then-
+  // execute discipline as the keys above, looped because the three are
+  // handled identically.
+  for (const kind of ['openai', 'gemini', 'anthropic'] as const) {
+    const field = `${kind}KeyRef` as const
+    if (!(field in fields)) continue
+    const planned = await planKeyChange(kind, fields[field], next[field], field)
+    if ('response' in planned) return planned.response
+    const outcome = await executeKeyChange(email, kind, planned.plan, next[field])
+    if ('response' in outcome) return outcome.response
+    next[field] = outcome.ref
   }
   if (pendingCustomVoice) {
     const resolved = await resolveElevenLabsVoice(email, pendingCustomVoice)
