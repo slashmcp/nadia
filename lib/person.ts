@@ -34,7 +34,7 @@ export interface PersonProfile {
 
 export const DEFAULT_PROFILE: PersonProfile = {
   faceId: '14c60d62-6ebf-424d-b626-1f4f91c33b04', // Anna
-  voiceId: 'XrExE9yKIg1WjnnlVkGX', // Matilda
+  voiceId: 'kokoro:af_heart', // Kokoro Heart — the free default (runs locally, no key, no per-call cost). ElevenLabs voices are opt-in; a custom one needs the person's own ElevenLabs key.
   simliKeyRef: null,
   otariKeyRef: null,
   elevenlabsKeyRef: null,

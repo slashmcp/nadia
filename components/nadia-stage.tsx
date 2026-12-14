@@ -12,16 +12,17 @@ type ReplyChoice = { label: string; message?: string; url?: string }
 type MemoryProposalState = { text: string; state: 'pending' | 'saving' | 'saved' | 'error' }
 
 type SettingProposal = {
-  kind: 'voice' | 'face' | 'mcpServer' | 'charter' | 'key'
+  kind: 'voice' | 'voiceCustom' | 'face' | 'mcpServer' | 'charter' | 'key'
   label: string
   voiceId?: string
+  voiceQuery?: string
   faceId?: string
   name?: string
   url?: string
   text?: string
   keyKind?: 'simli' | 'elevenlabs' | 'otari'
 }
-type SettingProposalState = { setting: SettingProposal; state: 'pending' | 'saving' | 'saved' | 'error' }
+type SettingProposalState = { setting: SettingProposal; state: 'pending' | 'saving' | 'saved' | 'error'; errorText?: string }
 
 type Suggestion = { label: string; message: string; os?: 'windows' | 'linux' | 'ios' }
 
@@ -655,6 +656,7 @@ export function NadiaStage() {
     try {
       let patch: Record<string, unknown> | null = null
       if (setting.kind === 'voice' && setting.voiceId) patch = { voiceId: setting.voiceId }
+      else if (setting.kind === 'voiceCustom' && setting.voiceQuery) patch = { voiceId: setting.voiceQuery }
       else if (setting.kind === 'face' && setting.faceId) patch = { faceId: setting.faceId }
       else if (setting.kind === 'charter' && setting.text) patch = { charterAdditions: setting.text }
       else if (setting.kind === 'mcpServer' && setting.name && setting.url) {
@@ -672,13 +674,16 @@ export function NadiaStage() {
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ profile: patch }),
         })
-        if (!response.ok) throw new Error('Setting save failed')
+        if (!response.ok) {
+          const data = (await response.json().catch(() => null)) as { error?: unknown } | null
+          throw new Error(typeof data?.error === 'string' && data.error ? data.error : 'Setting save failed')
+        }
       }
       setSettingProposal({ setting, state: 'saved' })
       const timer = setTimeout(() => setSettingProposal(null), 3200)
       timersRef.current.push(timer)
-    } catch {
-      setSettingProposal({ setting, state: 'error' })
+    } catch (reason) {
+      setSettingProposal({ setting, state: 'error', errorText: reason instanceof Error ? reason.message : undefined })
     }
   }, [settingProposal])
 
@@ -838,7 +843,7 @@ export function NadiaStage() {
                   {settingProposal.setting.kind === 'charter' && settingProposal.setting.text ? <>: <span>&ldquo;{settingProposal.setting.text}&rdquo;</span></> : null}
                   {settingProposal.setting.kind === 'mcpServer' && settingProposal.setting.url ? <> — <span>{settingProposal.setting.url}</span></> : null}
                 </p>
-                {settingProposal.state === 'error' && <p className="memory-proposal-error">That didn&rsquo;t save — try again.</p>}
+                {settingProposal.state === 'error' && <p className="memory-proposal-error">{settingProposal.errorText ?? 'That didn’t save — try again.'}</p>}
                 <div className="memory-proposal-actions">
                   <button type="button" onClick={() => void decideSetting(true)} disabled={settingProposal.state === 'saving'}>
                     {settingProposal.state === 'saving' ? 'Saving…' : 'Apply'}

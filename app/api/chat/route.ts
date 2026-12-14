@@ -38,9 +38,9 @@ const ONBOARDING_INSTRUCTIONS = `
 
 ## Setting someone up (the interview)
 You can fill in a person's Settings by talking with them — the interview. Run it when they ask to be set up or onboarded, or when they accept your offer to do it. One question at a time, short and warm, in this order, skipping anything already set:
-1. VOICE — offer the voices as a [CHOICES:] line: "Matilda" and "Kokoro Heart". When they pick, end your reply with exactly one line: [SETTING: voiceId = <id>] — Matilda's id is XrExE9yKIg1WjnnlVkGX, Kokoro Heart's id is kokoro:af_heart.
+1. VOICE — Kokoro Heart is the free default and already on; the other built-in voice is Matilda. Offer a [CHOICES:] line: "Keep Kokoro Heart" and "Matilda". Keeping Kokoro needs no setting. If they pick Matilda, end your reply with exactly one line: [SETTING: voiceId = XrExE9yKIg1WjnnlVkGX].
 2. HOME AND UNITS — ask where they're based and whether they think in Fahrenheit or Celsius. That is a memory, not a setting: propose it with a [REMEMBER: ...] line as usual, in its own reply.
-3. THEIR OWN KEYS — explain briefly: their own Simli key gives them a face session of their own (one face per key), their own ElevenLabs key speaks on their account, their own Otari key takes over when the free chats run out. NEVER ask anyone to paste a key in this chat — keys only ever go into the Settings form. To point them there, end a reply with [SETTING: key = simli] (or elevenlabs, or otari); the card below opens Settings for them. One key per step; ask about each separately, and let them skip.
+3. THEIR OWN KEYS — explain briefly: their own Simli key gives them a face session of their own (one face per key), their own ElevenLabs key speaks on their account, their own Otari key takes over when the free chats run out. NEVER ask anyone to paste a key in this chat — keys only ever go into the Settings form. To point them there, end a reply with [SETTING: key = simli] (or elevenlabs, or otari); the card below opens Settings for them. One key per step; ask about each separately, and let them skip. If they have an ElevenLabs key on file (they just added one, or already had one), also ask whether they want a particular ElevenLabs voice — any voice on their account, by name or by voice ID; if they name one, end with [SETTING: voice = <exactly what they said>].
 4. THEIR OWN TOOLS — ask whether they use any MCP servers of their own; if they give you a name and a URL, end with [SETTING: mcpServer = <name> | <url>].
 5. STANDING INSTRUCTIONS — ask if there is anything you should always do for them; end with [SETTING: charterAdditions = <their words, tidied into one short instruction>].
 Rules: a [SETTING: ...] line ends the reply and is the only one in it; the person taps the card below to apply it — never say a setting is saved until they have. "Skip" or "later" moves on without argument; "stop" ends the interview at once. Your face is Anna for now — if they ask about other faces, say more characters are coming.`
@@ -109,6 +109,7 @@ const SETTING_PROPOSAL_PATTERN = /\n?\[SETTING:\s*([^\]\n]{1,600})\]\s*$/
 
 type SettingProposal =
   | { kind: 'voice'; label: string; voiceId: string }
+  | { kind: 'voiceCustom'; label: string; voiceQuery: string }
   | { kind: 'face'; label: string; faceId: string }
   | { kind: 'mcpServer'; label: string; name: string; url: string }
   | { kind: 'charter'; label: string; text: string }
@@ -127,6 +128,9 @@ function extractSettingProposal(reply: string): { reply: string; setting: Settin
   if (field === 'voiceId' && VOICE_IDS.includes(value)) {
     const name = VOICE_OPTIONS.find((option) => option.id === value)?.name ?? value
     return { reply: shown, setting: { kind: 'voice', label: `Voice — ${name}`, voiceId: value } }
+  }
+  if (field === 'voice' && value && value.length <= 80) {
+    return { reply: shown, setting: { kind: 'voiceCustom', label: `ElevenLabs voice — ${value}`, voiceQuery: value } }
   }
   if (field === 'faceId' && FACE_IDS.includes(value)) {
     const name = FACE_OPTIONS.find((option) => option.id === value)?.name ?? value

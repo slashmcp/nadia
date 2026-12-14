@@ -16,6 +16,7 @@ import {
   SecretsNotConfiguredError,
   SecretsWriteError,
   clearPersonKey,
+  getPersonKey,
   personHasKey,
   savePersonKey,
   type PersonKeyKind,
@@ -105,6 +106,37 @@ async function validateElevenLabsKey(rawKey: string): Promise<'ok' | 'rejected' 
     if (response.ok) return 'ok'
     if (response.status === 401 || response.status === 403) return 'rejected'
     return 'unreachable'
+  } catch {
+    return 'unreachable'
+  }
+}
+
+/**
+ * Resolve a custom ElevenLabs voice — given as a voice ID or a voice
+ * name — against the voices on the person's own account, returning the
+ * canonical voice ID. Custom voices only ever run on the person's own
+ * key, so without one there is nothing to resolve against. The raw key
+ * is used server-side only and never leaves this route.
+ */
+async function resolveElevenLabsVoice(email: string, query: string): Promise<string | 'no-key' | 'not-found' | 'unreachable'> {
+  const key = await getPersonKey(email, 'elevenlabs')
+  if (!key) return 'no-key'
+  try {
+    const response = await fetch('https://api.elevenlabs.io/v1/voices', {
+      headers: { 'xi-api-key': key },
+      signal: AbortSignal.timeout(10000),
+      cache: 'no-store',
+    })
+    if (!response.ok) return 'unreachable'
+    const data = (await response.json()) as { voices?: { voice_id?: unknown; name?: unknown }[] }
+    const voices = Array.isArray(data.voices) ? data.voices : []
+    const wanted = query.toLowerCase()
+    for (const voice of voices) {
+      const id = typeof voice.voice_id === 'string' ? voice.voice_id : ''
+      const name = typeof voice.name === 'string' ? voice.name : ''
+      if (id && (id === query || name.toLowerCase() === wanted)) return id
+    }
+    return 'not-found'
   } catch {
     return 'unreachable'
   }
@@ -224,9 +256,16 @@ export async function PUT(request: Request) {
     if (typeof fields.faceId !== 'string' || !FACE_IDS.includes(fields.faceId)) return badRequest('Please choose one of the available characters.')
     next.faceId = fields.faceId
   }
+  // A built-in voice applies immediately. A custom ElevenLabs voice
+  // (an ID or a name) is resolved AFTER the key changes below execute,
+  // so a key and its first custom voice can arrive in the same save.
+  let pendingCustomVoice: string | null = null
   if ('voiceId' in fields) {
-    if (typeof fields.voiceId !== 'string' || !VOICE_IDS.includes(fields.voiceId)) return badRequest('Please choose one of the available voices.')
-    next.voiceId = fields.voiceId
+    if (typeof fields.voiceId !== 'string' || !fields.voiceId.trim()) return badRequest('Please choose one of the available voices.')
+    const requested = fields.voiceId.trim()
+    if (VOICE_IDS.includes(requested)) next.voiceId = requested
+    else if (requested.startsWith('kokoro:')) return badRequest('That Kokoro voice is not available.')
+    else pendingCustomVoice = requested
   }
   // Key fields: plan (validate) everything before writing anything,
   // then execute — so one bad field cannot strand a written secret
@@ -257,6 +296,13 @@ export async function PUT(request: Request) {
     const outcome = await executeKeyChange(email, 'elevenlabs', elevenlabsPlan.plan, next.elevenlabsKeyRef)
     if ('response' in outcome) return outcome.response
     next.elevenlabsKeyRef = outcome.ref
+  }
+  if (pendingCustomVoice) {
+    const resolved = await resolveElevenLabsVoice(email, pendingCustomVoice)
+    if (resolved === 'no-key') return badRequest('Add your ElevenLabs key first — custom voices run on your own key.')
+    if (resolved === 'unreachable') return badRequest('Couldn’t check that voice against your ElevenLabs account — try again.')
+    if (resolved === 'not-found') return badRequest('That voice isn’t on your ElevenLabs account — check the name or ID.')
+    next.voiceId = resolved
   }
   if ('mcpTools' in fields) {
     if (!Array.isArray(fields.mcpTools) || fields.mcpTools.length > MAX_TOOLS || !fields.mcpTools.every((tool) => typeof tool === 'string' && tool.length > 0 && tool.length <= 120)) {

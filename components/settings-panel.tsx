@@ -41,6 +41,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
   const [memoryMd, setMemoryMd] = useState('')
   const [mcpName, setMcpName] = useState('')
   const [mcpUrl, setMcpUrl] = useState('')
+  const [customVoiceInput, setCustomVoiceInput] = useState('')
   const [saveState, setSaveState] = useState<SaveState>('idle')
   const [saveError, setSaveError] = useState('')
 
@@ -62,6 +63,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
     setMemoryMd('')
     setMcpName('')
     setMcpUrl('')
+    setCustomVoiceInput('')
     void (async () => {
       try {
         const response = await fetch('/api/profile')
@@ -212,7 +214,41 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                     {profile.voiceId === option.id && <Check className="settings-option-check" aria-hidden="true" />}
                   </button>
                 ))}
+                {!VOICE_OPTIONS.some((option) => option.id === profile.voiceId) && (
+                  <div className="settings-option settings-option-selected" role="radio" aria-checked="true">
+                    <span className="settings-option-name">Custom ElevenLabs voice</span>
+                    <span className="settings-option-desc">{profile.voiceId}</span>
+                    <Check className="settings-option-check" aria-hidden="true" />
+                  </div>
+                )}
               </div>
+              {profile.elevenlabsKeyRef ? (
+                <div className="settings-field">
+                  <label className="settings-label" htmlFor="settings-custom-voice">Any voice on your ElevenLabs account</label>
+                  <p className="settings-help">Your key is saved, so Nadia can speak in any voice on your ElevenLabs account — type its name or its voice ID and use it.</p>
+                  <div className="settings-key-row">
+                    <input
+                      id="settings-custom-voice"
+                      className="settings-input"
+                      type="text"
+                      autoComplete="off"
+                      placeholder="Voice name or ID"
+                      value={customVoiceInput}
+                      onChange={(event) => setCustomVoiceInput(event.target.value)}
+                    />
+                    <button
+                      className="settings-link-button"
+                      type="button"
+                      disabled={!customVoiceInput.trim()}
+                      onClick={() => { update({ voiceId: customVoiceInput.trim() }); setCustomVoiceInput('') }}
+                    >
+                      Use this voice
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <p className="settings-help">Kokoro Heart is free and already on. Add your ElevenLabs key under Your keys and you can use any voice on your ElevenLabs account.</p>
+              )}
             </section>
 
             <section className="settings-section" aria-labelledby="settings-keys-heading">

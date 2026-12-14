@@ -34,7 +34,7 @@ export const VOICE_OPTIONS: VoiceOption[] = [
   {
     id: 'kokoro:af_heart',
     name: 'Kokoro Heart',
-    description: 'Kokoro af_heart — light and bright, runs locally.',
+    description: 'Kokoro af_heart — light and bright, runs locally. The free default.',
   },
 ]
 

@@ -52,7 +52,7 @@ export async function POST(request: Request) {
     // Kokoro runs on a separate endpoint (it lived in the old stack). Until
     // KOKORO_BASE_URL is set, say so plainly instead of faking the voice.
     const kokoroBase = process.env.KOKORO_BASE_URL
-    if (!kokoroBase) return NextResponse.json({ error: 'That voice is not wired up yet — Matilda still works.' }, { status: 503 })
+    if (!kokoroBase) return NextResponse.json({ error: 'That voice is not wired up yet.' }, { status: 503 })
     try {
       const upstream = await fetch(`${kokoroBase.replace(/\/+$/, '')}/v1/audio/speech`, {
         method: 'POST',
