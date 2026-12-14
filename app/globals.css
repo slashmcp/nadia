@@ -273,6 +273,23 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
 .settings-loading { display: flex; align-items: center; gap: 0.55rem; margin: 0.4rem 1.35rem; }
 .settings-spin { width: 1rem; height: 1rem; animation: settings-spin 900ms linear infinite; }
 @keyframes settings-spin { to { transform: rotate(360deg); } }
+.env-list { display: grid; }
+.env-row { display: grid; gap: 0.4rem; padding: 0.85rem 0; border-top: 1px solid rgb(255 255 255 / 10%); }
+.env-row:first-child { border-top: 0; padding-top: 0.25rem; }
+.env-key { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.08em; color: rgb(245 247 246 / 62%); }
+.env-key label { cursor: pointer; }
+.env-value { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; }
+.env-chip { border: 1px solid rgb(255 255 255 / 16%); border-radius: 999px; background: rgb(13 16 17 / 55%); color: var(--foreground); padding: 0.38rem 0.8rem; font-size: 0.82rem; font-weight: 600; cursor: pointer; }
+.env-chip-on { border-color: rgb(72 213 162 / 68%); background: rgb(72 213 162 / 10%); cursor: default; }
+.env-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.env-state { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.82rem; color: rgb(245 247 246 / 78%); }
+.env-hint { margin: 0; color: rgb(245 247 246 / 55%); font-size: 0.72rem; line-height: 1.45; }
+.env-input { flex: 1 1 11rem; min-width: 0; min-height: 2.5rem; padding: 0.5rem 0.8rem; border: 1px solid rgb(255 255 255 / 19%); border-radius: 0.75rem; background: rgb(10 13 14 / 72%); color: var(--foreground); font: inherit; font-size: 0.85rem; }
+.env-input::placeholder { color: rgb(245 247 246 / 45%); }
+.env-input:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.env-mcp-list { display: grid; gap: 0.35rem; width: 100%; margin: 0; padding: 0; list-style: none; }
+.env-mcp-item { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.env-mcp-item .env-mono { overflow: hidden; font-size: 0.76rem; text-overflow: ellipsis; white-space: nowrap; }
 .settings-footer { display: flex; align-items: center; justify-content: flex-end; gap: 0.9rem; padding-top: 1.1rem; }
 .settings-save-error { color: #ffb4a2; font-size: 0.78rem; line-height: 1.4; }
 .settings-save { display: inline-flex; align-items: center; gap: 0.45rem; min-height: 2.85rem; padding: 0.6rem 1.25rem; border: 0; border-radius: 999px; background: var(--primary); color: var(--primary-foreground); font-size: 0.88rem; font-weight: 700; cursor: pointer; }

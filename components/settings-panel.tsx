@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { Check, KeyRound, Loader2, X } from 'lucide-react'
+import { Check, Loader2, X } from 'lucide-react'
 import type { McpServerEntry, PersonProfile } from '@/lib/person'
 import { FACE_OPTIONS, VOICE_OPTIONS } from '@/lib/profile-options'
 
@@ -22,9 +22,9 @@ interface ProfileUsage {
 }
 
 function keyRefLabel(ref: string | null): string {
-  if (!ref) return 'No key saved yet.'
+  if (!ref) return 'not set'
   const suffix = ref.startsWith('set:') ? ref.slice(4) : ''
-  return suffix ? `Key saved (…${suffix}).` : 'Key saved.'
+  return suffix ? `••••${suffix}` : 'set'
 }
 
 export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
@@ -177,234 +177,215 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
           <p className="settings-note settings-loading"><Loader2 className="settings-spin" aria-hidden="true" /> Loading your settings…</p>
         ) : (
           <div className="settings-body">
-            <section className="settings-section" aria-labelledby="settings-face-heading">
-              <h3 id="settings-face-heading" className="settings-section-title">Character</h3>
-              <div className="settings-options" role="radiogroup" aria-label="Character">
+            <div className="env-list">
+            <div className="env-row">
+              <span className="env-key" id="settings-face-key">FACE_ID</span>
+              <div className="env-value" role="radiogroup" aria-labelledby="settings-face-key">
                 {FACE_OPTIONS.map((option) => (
                   <button
                     key={option.id}
                     type="button"
                     role="radio"
                     aria-checked={profile.faceId === option.id}
-                    className={`settings-option ${profile.faceId === option.id ? 'settings-option-selected' : ''}`}
+                    className={`env-chip ${profile.faceId === option.id ? 'env-chip-on' : ''}`}
                     onClick={() => update({ faceId: option.id })}
                   >
-                    <span className="settings-option-name">{option.name}</span>
-                    <span className="settings-option-desc">{option.description}</span>
-                    {profile.faceId === option.id && <Check className="settings-option-check" aria-hidden="true" />}
+                    {option.name}
                   </button>
                 ))}
               </div>
-            </section>
+            </div>
 
-            <section className="settings-section" aria-labelledby="settings-voice-heading">
-              <h3 id="settings-voice-heading" className="settings-section-title">Voice</h3>
-              <div className="settings-options" role="radiogroup" aria-label="Voice">
+            <div className="env-row">
+              <span className="env-key" id="settings-voice-key">VOICE_ID</span>
+              <div className="env-value" role="radiogroup" aria-labelledby="settings-voice-key">
                 {VOICE_OPTIONS.map((option) => (
                   <button
                     key={option.id}
                     type="button"
                     role="radio"
                     aria-checked={profile.voiceId === option.id}
-                    className={`settings-option ${profile.voiceId === option.id ? 'settings-option-selected' : ''}`}
+                    className={`env-chip ${profile.voiceId === option.id ? 'env-chip-on' : ''}`}
                     onClick={() => update({ voiceId: option.id })}
                   >
-                    <span className="settings-option-name">{option.name}</span>
-                    <span className="settings-option-desc">{option.description}</span>
-                    {profile.voiceId === option.id && <Check className="settings-option-check" aria-hidden="true" />}
+                    {option.name}
                   </button>
                 ))}
                 {!VOICE_OPTIONS.some((option) => option.id === profile.voiceId) && (
-                  <div className="settings-option settings-option-selected" role="radio" aria-checked="true">
-                    <span className="settings-option-name">Custom ElevenLabs voice</span>
-                    <span className="settings-option-desc">{profile.voiceId}</span>
-                    <Check className="settings-option-check" aria-hidden="true" />
-                  </div>
+                  <span className="env-chip env-chip-on env-mono" role="radio" aria-checked="true">{profile.voiceId}</span>
                 )}
               </div>
-              {profile.elevenlabsKeyRef ? (
-                <div className="settings-field">
-                  <label className="settings-label" htmlFor="settings-custom-voice">Any voice on your ElevenLabs account</label>
-                  <p className="settings-help">Your key is saved, so Nadia can speak in any voice on your ElevenLabs account — type its name or its voice ID and use it.</p>
-                  <div className="settings-key-row">
-                    <input
-                      id="settings-custom-voice"
-                      className="settings-input"
-                      type="text"
-                      autoComplete="off"
-                      placeholder="Voice name or ID"
-                      value={customVoiceInput}
-                      onChange={(event) => setCustomVoiceInput(event.target.value)}
-                    />
-                    <button
-                      className="settings-link-button"
-                      type="button"
-                      disabled={!customVoiceInput.trim()}
-                      onClick={() => { update({ voiceId: customVoiceInput.trim() }); setCustomVoiceInput('') }}
-                    >
-                      Use this voice
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <p className="settings-help">Kokoro Heart is free and already on. Add your ElevenLabs key under Your keys and you can use any voice on your ElevenLabs account.</p>
-              )}
-            </section>
+              <p className="env-hint">Kokoro Heart is free. Any ElevenLabs voice works once ELEVENLABS_API_KEY is set.</p>
+            </div>
 
-            <section className="settings-section" aria-labelledby="settings-keys-heading">
-              <h3 id="settings-keys-heading" className="settings-section-title">Your keys</h3>
-              <div className="settings-field">
-                <label className="settings-label" htmlFor="settings-simli-key">
-                  <KeyRound aria-hidden="true" /> Your Simli key
-                </label>
-                <p className="settings-help">Your own Simli key means your face never waits on anyone else&rsquo;s. We&rsquo;ll know it works the first time your face starts. Don&rsquo;t have one? <a className="settings-key-link" href="https://app.simli.com" target="_blank" rel="noreferrer">Get it from your Simli dashboard</a> — it&rsquo;s under your profile&rsquo;s API key section.</p>
+            {elevenlabsRef && (
+              <div className="env-row">
+                <label className="env-key" htmlFor="settings-custom-voice">ELEVENLABS_VOICE</label>
+                <div className="env-value">
+                  <input
+                    id="settings-custom-voice"
+                    className="env-input env-mono"
+                    type="text"
+                    autoComplete="off"
+                    placeholder="voice name or ID"
+                    value={customVoiceInput}
+                    onChange={(event) => setCustomVoiceInput(event.target.value)}
+                  />
+                  <button
+                    className="settings-link-button"
+                    type="button"
+                    disabled={!customVoiceInput.trim()}
+                    onClick={() => { update({ voiceId: customVoiceInput.trim() }); setCustomVoiceInput('') }}
+                  >
+                    Use
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="env-row">
+              <span className="env-key">
+                <label htmlFor="settings-simli-key">SIMLI_API_KEY</label>
+                {profile.simliKeyRef && !clearSimliKey && (
+                  <button className="settings-link-button" type="button" onClick={() => { setClearSimliKey(true); setSimliKeyInput(''); setSaveState('idle') }}>Remove</button>
+                )}
+              </span>
+              <div className="env-value">
+                <span className="env-state">{clearSimliKey ? 'will be removed on save' : keyRefLabel(simliRef)}</span>
                 <input
                   id="settings-simli-key"
-                  className="settings-input"
+                  className="env-input"
                   type="password"
                   autoComplete="off"
-                  placeholder={simliRef ? 'Saved — type to replace' : 'Paste your Simli key'}
+                  placeholder={simliRef ? 'paste to replace' : 'paste key'}
                   value={simliKeyInput}
                   onChange={(event) => { setSimliKeyInput(event.target.value); setClearSimliKey(false); setSaveState('idle') }}
                 />
-                <div className="settings-key-row">
-                  <span className="settings-key-state">{clearSimliKey ? 'Key will be removed on save.' : keyRefLabel(simliRef)}</span>
-                  {profile.simliKeyRef && !clearSimliKey && (
-                    <button className="settings-link-button" type="button" onClick={() => { setClearSimliKey(true); setSimliKeyInput(''); setSaveState('idle') }}>Remove</button>
-                  )}
-                </div>
-                {simliRef && usage?.lastMintFailedAt && !clearSimliKey && (
-                  <p className="settings-help">Last check failed — this key didn&rsquo;t start your face last time. If it has changed, paste the new one.</p>
-                )}
               </div>
-              <div className="settings-field">
-                <label className="settings-label" htmlFor="settings-otari-key">
-                  <KeyRound aria-hidden="true" /> Your Otari key
-                </label>
-                <p className="settings-help">After your free tier, Nadia runs on your Otari key. Don&rsquo;t have one? <a className="settings-key-link" href="https://otari.ai" target="_blank" rel="noreferrer">Create it at otari.ai</a> — sign in, open the API Keys tab, and click Generate.</p>
+              {!simliRef && <p className="env-hint">Your own face session. <a className="settings-key-link" href="https://app.simli.com" target="_blank" rel="noreferrer">Get one</a></p>}
+              {simliRef && usage?.lastMintFailedAt && !clearSimliKey && <p className="env-hint">Last face check failed — paste a fresh key.</p>}
+            </div>
+
+            <div className="env-row">
+              <span className="env-key">
+                <label htmlFor="settings-otari-key">OTARI_API_KEY</label>
+                {profile.otariKeyRef && !clearOtariKey && (
+                  <button className="settings-link-button" type="button" onClick={() => { setClearOtariKey(true); setOtariKeyInput(''); setSaveState('idle') }}>Remove</button>
+                )}
+              </span>
+              <div className="env-value">
+                <span className="env-state">{clearOtariKey ? 'will be removed on save' : keyRefLabel(otariRef)}</span>
                 <input
                   id="settings-otari-key"
-                  className="settings-input"
+                  className="env-input"
                   type="password"
                   autoComplete="off"
-                  placeholder={otariRef ? 'Saved — type to replace' : 'Paste your Otari key'}
+                  placeholder={otariRef ? 'paste to replace' : 'paste key'}
                   value={otariKeyInput}
                   onChange={(event) => { setOtariKeyInput(event.target.value); setClearOtariKey(false); setSaveState('idle') }}
                 />
-                <div className="settings-key-row">
-                  <span className="settings-key-state">{clearOtariKey ? 'Key will be removed on save.' : keyRefLabel(otariRef)}</span>
-                  {profile.otariKeyRef && !clearOtariKey && (
-                    <button className="settings-link-button" type="button" onClick={() => { setClearOtariKey(true); setOtariKeyInput(''); setSaveState('idle') }}>Remove</button>
-                  )}
-                </div>
-                {usage && (
-                  <p className="settings-help">
-                    {otariRef && usage.houseRepliesLeft <= 0
-                      ? 'Running on your Otari key.'
-                      : <>Free tier: {usage.houseRepliesLeft} of {usage.freeTierLimit} house replies left this month.{otariRef ? ' Your Otari key is on file — it takes over when your free tier runs out.' : ''}</>}
-                  </p>
-                )}
               </div>
-              <div className="settings-field">
-                <label className="settings-label" htmlFor="settings-elevenlabs-key">
-                  <KeyRound aria-hidden="true" /> Your ElevenLabs key
-                </label>
-                <p className="settings-help">Your own ElevenLabs key means Nadia speaks on your account, not the house one — your characters, your quota. Don&rsquo;t have one? <a className="settings-key-link" href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noreferrer">Get it from your ElevenLabs API keys page</a> — sign in and click Create API Key.</p>
+              <p className="env-hint">
+                {usage
+                  ? (otariRef && usage.houseRepliesLeft <= 0 ? 'Running on your key.' : `Free replies left: ${usage.houseRepliesLeft} / ${usage.freeTierLimit} this month.`)
+                  : 'Takes over when the free replies run out.'}
+                {!otariRef && <> <a className="settings-key-link" href="https://otari.ai" target="_blank" rel="noreferrer">Get one</a></>}
+              </p>
+            </div>
+
+            <div className="env-row">
+              <span className="env-key">
+                <label htmlFor="settings-elevenlabs-key">ELEVENLABS_API_KEY</label>
+                {profile.elevenlabsKeyRef && !clearElevenlabsKey && (
+                  <button className="settings-link-button" type="button" onClick={() => { setClearElevenlabsKey(true); setElevenlabsKeyInput(''); setSaveState('idle') }}>Remove</button>
+                )}
+              </span>
+              <div className="env-value">
+                <span className="env-state">{clearElevenlabsKey ? 'will be removed on save' : keyRefLabel(elevenlabsRef)}</span>
                 <input
                   id="settings-elevenlabs-key"
-                  className="settings-input"
+                  className="env-input"
                   type="password"
                   autoComplete="off"
-                  placeholder={elevenlabsRef ? 'Saved — type to replace' : 'Paste your ElevenLabs key'}
+                  placeholder={elevenlabsRef ? 'paste to replace' : 'paste key'}
                   value={elevenlabsKeyInput}
                   onChange={(event) => { setElevenlabsKeyInput(event.target.value); setClearElevenlabsKey(false); setSaveState('idle') }}
                 />
-                <div className="settings-key-row">
-                  <span className="settings-key-state">{clearElevenlabsKey ? 'Key will be removed on save.' : keyRefLabel(elevenlabsRef)}</span>
-                  {profile.elevenlabsKeyRef && !clearElevenlabsKey && (
-                    <button className="settings-link-button" type="button" onClick={() => { setClearElevenlabsKey(true); setElevenlabsKeyInput(''); setSaveState('idle') }}>Remove</button>
-                  )}
-                </div>
               </div>
-              <p className="settings-help">Your key is stored encrypted on the server and never shown again — only its last 4 digits are displayed here.</p>
-              <p className="settings-help">Keys saved before today kept only a masked note — paste your key once more and it&rsquo;s stored securely this time.</p>
-            </section>
+              {!elevenlabsRef && <p className="env-hint">Speech on your account, any voice. <a className="settings-key-link" href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noreferrer">Get one</a></p>}
+            </div>
 
-            <section className="settings-section" aria-labelledby="settings-mcp-heading">
-              <h3 id="settings-mcp-heading" className="settings-section-title">MCP servers</h3>
-              <p className="settings-help">Your MCP servers, saved to your Nadia. She can list these and call them from chat. Remote servers only (https) — servers that need a sign-in key don&rsquo;t work yet in this version.</p>
-              {mcpServers.length === 0 ? (
-                <p className="settings-note">No MCP servers saved yet.</p>
-              ) : (
-                <ul className="settings-mcp-list">
-                  {mcpServers.map((server) => (
-                    <li key={server.url} className="settings-mcp-item">
-                      <span className="settings-mcp-text">
-                        <span className="settings-mcp-name">{server.name}</span>
-                        <span className="settings-mcp-url">{server.url}</span>
-                      </span>
-                      <button className="settings-link-button" type="button" onClick={() => { setMcpServers((current) => current.filter((item) => item.url !== server.url)); setSaveState('idle') }}>Remove</button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <div className="settings-field">
-                <label className="settings-label" htmlFor="settings-mcp-name">Server name</label>
+            <p className="env-hint">Keys are stored encrypted — only the last 4 digits ever show.</p>
+
+            <div className="env-row">
+              <span className="env-key" id="settings-mcp-key">MCP_SERVERS</span>
+              <div className="env-value" aria-labelledby="settings-mcp-key">
+                {mcpServers.length === 0 ? (
+                  <span className="env-state">none</span>
+                ) : (
+                  <ul className="env-mcp-list">
+                    {mcpServers.map((server) => (
+                      <li key={server.url} className="env-mcp-item">
+                        <span className="env-mono">{server.name} = {server.url}</span>
+                        <button className="settings-link-button" type="button" onClick={() => { setMcpServers((current) => current.filter((item) => item.url !== server.url)); setSaveState('idle') }}>Remove</button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 <input
                   id="settings-mcp-name"
-                  className="settings-input"
+                  className="env-input"
                   type="text"
                   autoComplete="off"
                   maxLength={40}
-                  placeholder="e.g. GitHub"
+                  placeholder="name"
+                  aria-label="MCP server name"
                   value={mcpName}
                   onChange={(event) => setMcpName(event.target.value)}
                 />
-              </div>
-              <div className="settings-field">
-                <label className="settings-label" htmlFor="settings-mcp-url">Server URL</label>
                 <input
                   id="settings-mcp-url"
-                  className="settings-input"
+                  className="env-input env-mono"
                   type="url"
                   autoComplete="off"
                   placeholder="https://…"
+                  aria-label="MCP server URL"
                   value={mcpUrl}
                   onChange={(event) => setMcpUrl(event.target.value)}
                 />
+                <button className="settings-link-button" type="button" disabled={!mcpName.trim() || !mcpUrl.trim() || mcpServers.length >= 16} onClick={addMcpServer}>Add</button>
               </div>
-              <button className="settings-link-button" type="button" disabled={!mcpName.trim() || !mcpUrl.trim() || mcpServers.length >= 16} onClick={addMcpServer}>Add server</button>
-            </section>
+              <p className="env-hint">Remote https servers she can call from chat.</p>
+            </div>
 
-            <section className="settings-section" aria-labelledby="settings-memory-heading">
-              <h3 id="settings-memory-heading" className="settings-section-title">Memory</h3>
-              <p className="settings-help">What Nadia remembers about you, in your own file. She only adds what you approve in chat — and anything written here is hers to use, so a line you delete is gone for good.</p>
-              <label className="sr-only" htmlFor="settings-memory">Your memory</label>
+            <div className="env-row">
+              <label className="env-key" htmlFor="settings-memory">MEMORY_MD</label>
               <textarea
                 id="settings-memory"
                 className="settings-textarea"
-                rows={5}
+                rows={4}
                 maxLength={8000}
                 placeholder="Nothing remembered yet."
                 value={memoryMd}
                 onChange={(event) => { setMemoryMd(event.target.value); setSaveState('idle') }}
               />
-            </section>
+              <p className="env-hint">She only adds what you approve in chat. A line you delete is gone.</p>
+            </div>
 
-            <section className="settings-section" aria-labelledby="settings-charter-heading">
-              <h3 id="settings-charter-heading" className="settings-section-title">Charter additions</h3>
-              <p className="settings-help">Your own instructions, layered on Nadia&rsquo;s charter. They can extend it — never weaken its fences.</p>
-              <label className="sr-only" htmlFor="settings-charter">Your charter additions</label>
+            <div className="env-row">
+              <label className="env-key" htmlFor="settings-charter">CHARTER_ADDITIONS</label>
               <textarea
                 id="settings-charter"
                 className="settings-textarea"
-                rows={5}
+                rows={3}
                 maxLength={4000}
                 placeholder="e.g. Always greet me with the day&rsquo;s first task."
                 value={profile.charterAdditions}
                 onChange={(event) => update({ charterAdditions: event.target.value })}
               />
-            </section>
+              <p className="env-hint">Your instructions, layered on her charter — they extend it, never weaken it.</p>
+            </div>
+            </div>
 
             <footer className="settings-footer">
               {saveState === 'error' && <span className="settings-save-error" role="alert">{saveError}</span>}
