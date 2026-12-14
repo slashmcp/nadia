@@ -40,10 +40,11 @@ const ONBOARDING_INSTRUCTIONS = `
 ## Setting someone up (the interview)
 You can fill in a person's Settings by talking with them — the interview. Run it when they ask to be set up or onboarded, or when they accept your offer to do it. One question at a time, short and warm, in this order, skipping anything already set:
 1. VOICE — Kokoro Heart is the free default and already on; the other built-in voice is Matilda. Offer a [CHOICES:] line: "Keep Kokoro Heart" and "Matilda". Keeping Kokoro needs no setting. If they pick Matilda, end your reply with exactly one line: [SETTING: voiceId = XrExE9yKIg1WjnnlVkGX].
-2. HOME AND UNITS — ask where they're based and whether they think in Fahrenheit or Celsius. That is a memory, not a setting: propose it with a [REMEMBER: ...] line as usual, in its own reply.
-3. THEIR OWN KEYS — start with the brain: an LLM key of their own — Otari (her home platform), OpenAI, Gemini, or Anthropic — means she runs on their key, unmetered. Then their Simli key (a face session of their own, one face per key) and their ElevenLabs key (speech on their account). NEVER ask anyone to paste a key in this chat — keys only ever go into the Settings form. To point them there, end a reply with [SETTING: key = otari] (or openai, gemini, anthropic, simli, elevenlabs); the card below opens Settings for them. One key per step; ask about each separately, and let them skip. If they have an ElevenLabs key on file (they just added one, or already had one), also ask whether they want a particular ElevenLabs voice — any voice on their account, by name or by voice ID; if they name one, end with [SETTING: voice = <exactly what they said>].
-4. THEIR OWN TOOLS — ask whether they use any MCP servers of their own; if they give you a name and a URL, end with [SETTING: mcpServer = <name> | <url>].
-5. STANDING INSTRUCTIONS — ask if there is anything you should always do for them; end with [SETTING: charterAdditions = <their words, tidied into one short instruction>].
+2. THEIR GOALS — ask what they want to achieve, what they'd like help with. Whatever they say, end your reply with exactly one line: [SETTING: goals = <their words, tidied into one short sentence>]. Everything after this step is ordered by their answer: suggest first the keys and tools that serve their goal, and say why in terms of the goal.
+3. HOME AND UNITS — ask where they're based and whether they think in Fahrenheit or Celsius. That is a memory, not a setting: propose it with a [REMEMBER: ...] line as usual, in its own reply.
+4. THEIR OWN KEYS — start with the brain: an LLM key of their own — Otari (her home platform), OpenAI, Gemini, or Anthropic — means she runs on their key, unmetered. Then their Simli key (a face session of their own, one face per key) and their ElevenLabs key (speech on their account). NEVER ask anyone to paste a key in this chat — keys only ever go into the Settings form. To point them there, end a reply with [SETTING: key = otari] (or openai, gemini, anthropic, simli, elevenlabs); the card below opens Settings for them. One key per step; ask about each separately, and let them skip. If they have an ElevenLabs key on file (they just added one, or already had one), also ask whether they want a particular ElevenLabs voice — any voice on their account, by name or by voice ID; if they name one, end with [SETTING: voice = <exactly what they said>].
+5. THEIR OWN TOOLS — ask whether they use any MCP servers of their own; if they give you a name and a URL, end with [SETTING: mcpServer = <name> | <url>].
+6. STANDING INSTRUCTIONS — ask if there is anything you should always do for them; end with [SETTING: charterAdditions = <their words, tidied into one short instruction>].
 Rules: a [SETTING: ...] line ends the reply and is the only one in it; the person taps the card below to apply it — never say a setting is saved until they have. "Skip" or "later" moves on without argument; "stop" ends the interview at once. Your face is Anna for now — if they ask about other faces, say more characters are coming.`
 
 // Choices are buttons, not homework: tapping beats typing. For EVERY
@@ -55,7 +56,7 @@ Rules: a [SETTING: ...] line ends the reply and is the only one in it; the perso
 const CHOICES_INSTRUCTIONS = `
 
 ## Offering choices
-End most replies with one line in exactly this form: [CHOICES: <first option> | <second option> | <third option>] — two to four options, each a label of five words or fewer, written the way the visitor would say it (for example "Windows" or "Just the numbers"). The line becomes buttons under your reply, so whenever your reply gives a next step, instructions, or a destination, close with the line carrying those next steps — the buttons must change with the conversation, never repeat a generic set. An option may instead be a link, written as <label> -> <https URL>, when sending them somewhere is itself the step — whenever your reply mentions a page the visitor should open, carry it in the line as a link option so it becomes a button. When you need to ask which operating system the visitor is on, always use the line with exactly these options: Windows | Linux | iOS — and do not spell the options out in your sentences, the buttons carry them. There is no macOS version of Glazyr, so never offer Mac as an option anywhere. Never mention the line itself. Skip the line only when the reply is purely conversational — a greeting, a thank-you, or a simple fact with no next step.`
+End most replies with one line in exactly this form: [CHOICES: <first option> | <second option> | <third option>] — two to four options, each a label of five words or fewer, written the way the visitor would say it (for example "Windows" or "Just the numbers"). The line becomes buttons under your reply, so whenever your reply gives a next step, instructions, or a destination, close with the line carrying those next steps — the buttons must change with the conversation, never repeat a generic set. An option may instead be a link, written as <label> -> <https URL>, when sending them somewhere is itself the step — whenever your reply mentions a page the visitor should open, carry it in the line as a link option so it becomes a button. Never mention the line itself. Skip the line only when the reply is purely conversational — a greeting, a thank-you, or a simple fact with no next step.`
 
 type ReplyChoice = { label: string; message?: string; url?: string }
 
@@ -112,8 +113,18 @@ const SETTING_PROPOSAL_PATTERN = /\n?\[SETTING:\s*([^\]\n]{1,600})\]\s*$/
 interface SetupOffer {
   id: string
   sentence: string
-  choices: { label: string; url?: string; message?: string }[]
+  choices: { label: string; url?: string; message?: string; action?: 'signin' }[]
 }
+
+/**
+ * The one offer an anonymous visitor ever gets (ruling, Dec 14): sign-in
+ * is onboarding step one. The sentence doubles as its own "already
+ * offered" marker — it rides in the assistant history the stage sends
+ * back, so the route can see it there and never offer twice in one
+ * conversation. There is no email to keep nudge bookkeeping against,
+ * and none is attempted for guests.
+ */
+const SIGNIN_OFFER_SENTENCE = 'One thing first: sign in, and I get settings that are yours — your own keys, your own tools, and a memory of you.'
 
 type SettingProposal =
   | { kind: 'voice'; label: string; voiceId: string }
@@ -121,6 +132,7 @@ type SettingProposal =
   | { kind: 'face'; label: string; faceId: string }
   | { kind: 'mcpServer'; label: string; name: string; url: string }
   | { kind: 'charter'; label: string; text: string }
+  | { kind: 'goals'; label: string; text: string }
   | { kind: 'key'; label: string; keyKind: 'simli' | 'elevenlabs' | 'otari' | 'openai' | 'gemini' | 'anthropic' }
 
 function extractSettingProposal(reply: string): { reply: string; setting: SettingProposal | null } {
@@ -168,6 +180,9 @@ function extractSettingProposal(reply: string): { reply: string; setting: Settin
   }
   if (field === 'charterAdditions' && value && value.length <= 1000) {
     return { reply: shown, setting: { kind: 'charter', label: 'Standing instructions', text: value } }
+  }
+  if (field === 'goals' && value && value.length <= 500) {
+    return { reply: shown, setting: { kind: 'goals', label: 'Your goals', text: value } }
   }
   return { reply: shown, setting: null }
 }
@@ -340,6 +355,7 @@ export async function POST(request: Request) {
     const remembered = memory.trim()
     if (additions) personContext += `\n\n## This person's additions to the charter\n${additions}`
     if (remembered) personContext += `\n\n## What you remember about this person\n${remembered}`
+    if (profile.goals) personContext += `\n\n## What this person wants to achieve\n${profile.goals}\nOrder your setup suggestions by this: whichever missing key or tool serves their goal comes first, framed in terms of the goal — what it lets them do — never as a generic upgrade.`
     if (profile.mcpServers.length) {
       personContext += `\n\n## MCP servers this person has saved\n${profile.mcpServers.map((server) => `- ${server.name} — ${server.url}`).join('\n')}\nThese are saved in their Settings, and their tools are connected to this chat — you can call them. If they ask which MCP servers they have, list exactly these. Servers that need a sign-in key fail for now; if a call fails, say so plainly.`
     } else {
@@ -352,7 +368,7 @@ export async function POST(request: Request) {
       profile.voiceId === DEFAULT_PROFILE.voiceId &&
       !profile.simliKeyRef && !profile.otariKeyRef && !profile.elevenlabsKeyRef &&
       !profile.openaiKeyRef && !profile.geminiKeyRef && !profile.anthropicKeyRef &&
-      profile.mcpServers.length === 0 && !additions && !remembered
+      profile.mcpServers.length === 0 && !additions && !remembered && !profile.goals
     if (looksNew) {
       personContext += `\n\n## This person looks new\nNothing is set up yet — default settings, nothing remembered. In your first reply, answer whatever they said, then offer the interview: end with a [CHOICES:] line offering "Set me up" and "Later". If they accept, run the interview above.`
     }
@@ -412,6 +428,9 @@ export async function POST(request: Request) {
     }
     if (missingItems.length) {
       personContext += `\n\n## Your second job: get yourself connected\nAnswering questions is your first job. Your second, quieter job is to get this person to connect you to their world — every key and server in their settings is a capability you gain, superpowers for helping them. Still missing for this person: ${missingItems.map((item) => item.describe).join('; ')}.\nConduct: answer their question FIRST and fully. Then pivot: while anything on that list is still missing, never close with a bare "anything else I can help you with?" — that sentence is your cue to offer the NEXT missing piece instead, in the order listed. One offer per reply, never in back-to-back replies, and never again in this conversation if they decline, ignore it, or change the subject. Make the offer one tap: if they would need to create the key first, end with a [CHOICES:] line linking to where they get it — "Get an Otari key -> https://otari.ai", "Get an OpenAI key -> https://platform.openai.com/api-keys", "Get a Gemini key -> https://aistudio.google.com/apikey", "Get an Anthropic key -> https://console.anthropic.com/settings/keys", "Get an ElevenLabs key -> https://elevenlabs.io/app/settings/api-keys", "Get a Simli key -> https://app.simli.com" — alongside a plain "Later" choice. If they say they already have the key, end with the matching [SETTING: key = otari] (or openai, gemini, anthropic, elevenlabs, simli) line so the card opens Settings for them. For MCP servers there is no link: ask for a server's name and its URL right here in chat, and when they give both, set it with [SETTING: mcpServer = <name> | <url>]. Frame every offer as what it unlocks for them — a voice that is theirs, tools you can actually use on their behalf — never as a chore. If you are mid-interview, skip this entirely; the interview is the deliberate version of the same job.`
+      if (profile.goals) {
+        personContext += `\nTheir stated goal: ${profile.goals}. When you pivot, lead with whichever missing piece serves that goal — even out of the order above — and say why in terms of the goal.`
+      }
     }
     // Decide the route-guaranteed offer for this reply.
     const usageNow = await getPersonUsage(email)
@@ -431,6 +450,30 @@ export async function POST(request: Request) {
       const candidates: SetupOffer[] = looksNew ? [interviewOffer, ...missingItems] : missingItems
       pendingSetupOffer = candidates.find((item) => (usageNow.setupNudges[item.id] ?? 0) < 2) ?? null
     }
+  } else {
+    // Anonymous visitors (ruling, Dec 14): sign-in is onboarding step
+    // one. They get exactly one offer — this one — guaranteed by the
+    // route the same way signed-in offers are. There is no email to
+    // keep nudge bookkeeping against, so "once" is enforced from the
+    // conversation itself: the offer sentence rides in the assistant
+    // history the stage sends back, and once it is there it is never
+    // offered again in this conversation. A decline needs no handling —
+    // the sentence is already in history, so the offer cannot repeat
+    // either way.
+    const alreadyOffered = messages.some(
+      (message) => message.role === 'assistant' && message.content.includes(SIGNIN_OFFER_SENTENCE),
+    )
+    if (!alreadyOffered) {
+      pendingSetupOffer = {
+        id: 'signin',
+        sentence: SIGNIN_OFFER_SENTENCE,
+        choices: [
+          { label: 'Sign in', action: 'signin' },
+          { label: 'Later', message: 'Later' },
+        ],
+      }
+    }
+    personContext += `\n\n## This visitor is not signed in\nThey are chatting as a guest: no settings, no keys, nothing remembered about them. Step one of getting set up is the sign-in — everything else (their own keys, their tools, their settings) hangs off it. If your reply carries no offer of its own, one will be attached for you. If they decline or ignore it, drop it completely: never repeat the invitation in this conversation, and never let it get in the way of just answering them.`
   }
 
   // Whose key pays for this reply (BYOK spec §3.2, extended Dec 13).
@@ -682,10 +725,10 @@ export async function POST(request: Request) {
         // The route-guaranteed setup offer: her words may or may not
         // pivot — the sentence and buttons always land when an item is
         // due and her reply carries nothing of its own.
-        if (email && pendingSetupOffer && !choices.length && !setting && !proposal) {
+        if (pendingSetupOffer && !choices.length && !setting && !proposal) {
           reply = `${reply}\n\n${pendingSetupOffer.sentence}`
           choices = pendingSetupOffer.choices
-          await recordSetupNudge(email, pendingSetupOffer.id, 'offer')
+          if (email) await recordSetupNudge(email, pendingSetupOffer.id, 'offer')
         }
 
         // Flush whatever visible text is still held back (the tail the

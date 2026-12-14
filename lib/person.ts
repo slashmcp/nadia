@@ -36,6 +36,8 @@ export interface PersonProfile {
   mcpServers: McpServerEntry[]
   /** This person's own charter additions, layered under the charter's fences. */
   charterAdditions: string
+  /** What this person wants to achieve — asked early in the onboarding interview; her setup suggestions are ordered by it. */
+  goals: string
 }
 
 export const DEFAULT_PROFILE: PersonProfile = {
@@ -50,6 +52,7 @@ export const DEFAULT_PROFILE: PersonProfile = {
   mcpTools: [],
   mcpServers: [],
   charterAdditions: '',
+  goals: '',
 }
 
 /** Stable storage key for a person, derived from their sign-in email. */

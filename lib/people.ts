@@ -129,6 +129,7 @@ function mergeProfile(value: unknown): PersonProfile {
     mcpTools: Array.isArray(stored.mcpTools) ? stored.mcpTools.filter((tool): tool is string => typeof tool === 'string') : [],
     mcpServers: parseMcpServers(stored.mcpServers),
     charterAdditions: typeof stored.charterAdditions === 'string' ? stored.charterAdditions : '',
+    goals: typeof stored.goals === 'string' ? stored.goals : '',
   }
 }
 

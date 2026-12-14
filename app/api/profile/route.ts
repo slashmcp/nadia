@@ -57,6 +57,7 @@ async function storeProfile(email: string, profile: PersonProfile): Promise<void
 // ---------------------------------------------------------------------------
 
 const MAX_CHARTER_LENGTH = 4000
+const MAX_GOALS_LENGTH = 500
 const MAX_MEMORY_LENGTH = 8000
 const MAX_TOOLS = 32
 const MAX_KEY_LENGTH = 512
@@ -381,6 +382,12 @@ export async function PUT(request: Request) {
       return badRequest(`Charter additions must be text under ${MAX_CHARTER_LENGTH} characters.`)
     }
     next.charterAdditions = fields.charterAdditions
+  }
+  if ('goals' in fields) {
+    if (typeof fields.goals !== 'string' || fields.goals.length > MAX_GOALS_LENGTH) {
+      return badRequest(`Goals must be text under ${MAX_GOALS_LENGTH} characters.`)
+    }
+    next.goals = fields.goals
   }
   // Memory is the person's own file, edited whole from Settings. Unlike
   // the background saves, this write reports failure: a person deleting a

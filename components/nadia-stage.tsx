@@ -8,11 +8,11 @@ import { SettingsPanel } from './settings-panel'
 
 type Status = 'Connecting' | 'Ready' | 'Offline'
 type Message = { role: 'user' | 'assistant'; content: string }
-type ReplyChoice = { label: string; message?: string; url?: string }
+type ReplyChoice = { label: string; message?: string; url?: string; action?: 'signin' }
 type MemoryProposalState = { text: string; state: 'pending' | 'saving' | 'saved' | 'error' }
 
 type SettingProposal = {
-  kind: 'voice' | 'voiceCustom' | 'face' | 'mcpServer' | 'charter' | 'key'
+  kind: 'voice' | 'voiceCustom' | 'face' | 'mcpServer' | 'charter' | 'key' | 'goals'
   label: string
   voiceId?: string
   voiceQuery?: string
@@ -461,7 +461,8 @@ export function NadiaStage() {
         if (!candidate || typeof candidate !== 'object') continue
         const item = candidate as Record<string, unknown>
         if (typeof item.label !== 'string' || !item.label) continue
-        if (typeof item.url === 'string' && item.url.startsWith('https://')) parsed.push({ label: item.label, url: item.url })
+        if (item.action === 'signin') parsed.push({ label: item.label, action: 'signin' })
+        else if (typeof item.url === 'string' && item.url.startsWith('https://')) parsed.push({ label: item.label, url: item.url })
         else parsed.push({ label: item.label, message: typeof item.message === 'string' && item.message ? item.message : item.label })
         if (parsed.length >= 4) break
       }
@@ -659,6 +660,7 @@ export function NadiaStage() {
       else if (setting.kind === 'voiceCustom' && setting.voiceQuery) patch = { voiceId: setting.voiceQuery }
       else if (setting.kind === 'face' && setting.faceId) patch = { faceId: setting.faceId }
       else if (setting.kind === 'charter' && setting.text) patch = { charterAdditions: setting.text }
+      else if (setting.kind === 'goals' && setting.text) patch = { goals: setting.text }
       else if (setting.kind === 'mcpServer' && setting.name && setting.url) {
         const current = await fetch('/api/profile')
         if (!current.ok) throw new Error('Profile load failed')
@@ -840,7 +842,7 @@ export function NadiaStage() {
               <>
                 <p className="memory-proposal-text">
                   Apply this setting? <span>{settingProposal.setting.label}</span>
-                  {settingProposal.setting.kind === 'charter' && settingProposal.setting.text ? <>: <span>&ldquo;{settingProposal.setting.text}&rdquo;</span></> : null}
+                  {(settingProposal.setting.kind === 'charter' || settingProposal.setting.kind === 'goals') && settingProposal.setting.text ? <>: <span>&ldquo;{settingProposal.setting.text}&rdquo;</span></> : null}
                   {settingProposal.setting.kind === 'mcpServer' && settingProposal.setting.url ? <> — <span>{settingProposal.setting.url}</span></> : null}
                 </p>
                 {settingProposal.state === 'error' && <p className="memory-proposal-error">{settingProposal.errorText ?? 'That didn’t save — try again.'}</p>}
@@ -866,9 +868,11 @@ export function NadiaStage() {
           )}
           {(replyChoices.length > 0 || derivedLinks.length > 0 || showStaticSuggestions) && (
             <div className="suggestions" aria-label="Suggested questions">
-              {replyChoices.map((choice) => choice.url
-                ? <a key={choice.label} className="suggestion-chip suggestion-chip-link" href={choice.url} target="_blank" rel="noreferrer">{choice.label}</a>
-                : <button key={choice.label} type="button" className="suggestion-chip" disabled={isThinking} onClick={() => void sendMessage(choice.message ?? choice.label)}>{choice.label}</button>)}
+              {replyChoices.map((choice) => choice.action === 'signin'
+                ? <button key={choice.label} type="button" className="suggestion-chip" onClick={() => void signIn('google')}>{choice.label}</button>
+                : choice.url
+                  ? <a key={choice.label} className="suggestion-chip suggestion-chip-link" href={choice.url} target="_blank" rel="noreferrer">{choice.label}</a>
+                  : <button key={choice.label} type="button" className="suggestion-chip" disabled={isThinking} onClick={() => void sendMessage(choice.message ?? choice.label)}>{choice.label}</button>)}
               {derivedLinks.map((link) => <a key={link.url} className="suggestion-chip suggestion-chip-link" href={link.url} target="_blank" rel="noreferrer">{link.label}</a>)}
               {showStaticSuggestions && orderedSuggestions.map((suggestion) => <button key={suggestion.label} type="button" className={`suggestion-chip ${suggestion.os && suggestion.os === visitorOs ? 'suggestion-chip-detected' : ''}`} disabled={isThinking} onClick={() => void sendMessage(suggestion.message)}>{suggestion.label}</button>)}
             </div>
