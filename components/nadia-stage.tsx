@@ -11,6 +11,18 @@ type Message = { role: 'user' | 'assistant'; content: string }
 type ReplyChoice = { label: string; message?: string; url?: string }
 type MemoryProposalState = { text: string; state: 'pending' | 'saving' | 'saved' | 'error' }
 
+type SettingProposal = {
+  kind: 'voice' | 'face' | 'mcpServer' | 'charter' | 'key'
+  label: string
+  voiceId?: string
+  faceId?: string
+  name?: string
+  url?: string
+  text?: string
+  keyKind?: 'simli' | 'elevenlabs' | 'otari'
+}
+type SettingProposalState = { setting: SettingProposal; state: 'pending' | 'saving' | 'saved' | 'error' }
+
 type Suggestion = { label: string; message: string; os?: 'windows' | 'linux' | 'ios' }
 
 const baseSuggestions: Suggestion[] = [
@@ -162,6 +174,7 @@ export function NadiaStage() {
   const [notice, setNotice] = useState('')
   const [faceNotice, setFaceNotice] = useState('')
   const [memoryProposal, setMemoryProposal] = useState<MemoryProposalState | null>(null)
+  const [settingProposal, setSettingProposal] = useState<SettingProposalState | null>(null)
   const [replyChoices, setReplyChoices] = useState<ReplyChoice[]>([])
   const [copiedAction, setCopiedAction] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -433,6 +446,7 @@ export function NadiaStage() {
     setError('')
     setInput('')
     setMemoryProposal(null)
+    setSettingProposal(null)
     setReplyChoices([])
     const nextMessages: Message[] = [...messages, { role: 'user', content: trimmed }]
     setMessages(nextMessages)
@@ -459,11 +473,15 @@ export function NadiaStage() {
         setNotice('Your free chats are nearly used up — add your Otari key in Settings and Nadia keeps running on your key.')
       }
     }
-    const applyDone = (data: { reply: string; memoryProposal?: unknown; choices?: unknown; tier?: unknown }) => {
+    const applyDone = (data: { reply: string; memoryProposal?: unknown; settingProposal?: unknown; choices?: unknown; tier?: unknown }) => {
       setMessages((current) => [...current, { role: 'assistant', content: data.reply }])
       setCaption(data.reply)
       if (typeof data.memoryProposal === 'string' && data.memoryProposal) {
         setMemoryProposal({ text: data.memoryProposal, state: 'pending' })
+      }
+      const setting = data.settingProposal as SettingProposal | undefined
+      if (setting && typeof setting === 'object' && typeof setting.kind === 'string' && typeof setting.label === 'string') {
+        setSettingProposal({ setting, state: 'pending' })
       }
       setReplyChoices(parseChoices(data.choices))
       applyTier(data.tier)
@@ -515,14 +533,14 @@ export function NadiaStage() {
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ messages: nextMessages.slice(-8) }),
+        body: JSON.stringify({ messages: nextMessages.slice(-24) }),
       })
       const contentType = response.headers.get('content-type') ?? ''
       if (!response.ok || !response.body || !contentType.includes('application/x-ndjson')) {
         // Errors known before generation starts arrive as plain JSON
         // (and so does any older deployment's whole reply).
         const data = (await response.json().catch(() => null)) as {
-          reply?: unknown; error?: unknown; code?: unknown; memoryProposal?: unknown; choices?: unknown; tier?: unknown
+          reply?: unknown; error?: unknown; code?: unknown; memoryProposal?: unknown; settingProposal?: unknown; choices?: unknown; tier?: unknown
         } | null
         if (!response.ok || !data || typeof data.reply !== 'string') {
           // The free-tier pause is a system notice, not a reply from
@@ -534,7 +552,7 @@ export function NadiaStage() {
           }
           throw new Error(typeof data?.error === 'string' && data.error ? data.error : 'Nadia is unavailable right now.')
         }
-        applyDone({ reply: data.reply, memoryProposal: data.memoryProposal, choices: data.choices, tier: data.tier })
+        applyDone({ reply: data.reply, memoryProposal: data.memoryProposal, settingProposal: data.settingProposal, choices: data.choices, tier: data.tier })
         speakText(data.reply)
         if (!speechRunningRef.current && !speechQueueRef.current.length) setIsThinking(false)
         return
@@ -566,7 +584,7 @@ export function NadiaStage() {
           streamError = typeof event.error === 'string' && event.error ? event.error : 'Nadia is unavailable right now.'
         } else if (event.type === 'done' && typeof event.reply === 'string') {
           sawDone = true
-          applyDone({ reply: event.reply, memoryProposal: event.memoryProposal, choices: event.choices, tier: event.tier })
+          applyDone({ reply: event.reply, memoryProposal: event.memoryProposal, settingProposal: event.settingProposal, choices: event.choices, tier: event.tier })
           drainSpeech(true)
           if (!spokeAny) enqueueSentence(gen, 'Here you go — it is in the box below.')
           if (!speechRunningRef.current && !speechQueueRef.current.length) setIsThinking(false)
@@ -616,6 +634,53 @@ export function NadiaStage() {
       setMemoryProposal({ text, state: 'error' })
     }
   }, [memoryProposal])
+
+  // Setting proposals (the onboarding interview) apply through the same
+  // profile API the Settings form uses — one tap, validated server-side.
+  // A 'key' proposal never carries a key: it just opens Settings, where
+  // keys are typed into their proper fields.
+  const decideSetting = useCallback(async (approved: boolean) => {
+    if (!settingProposal || settingProposal.state === 'saving' || settingProposal.state === 'saved') return
+    const setting = settingProposal.setting
+    if (!approved) {
+      setSettingProposal(null)
+      return
+    }
+    if (setting.kind === 'key') {
+      setSettingProposal(null)
+      setSettingsOpen(true)
+      return
+    }
+    setSettingProposal({ setting, state: 'saving' })
+    try {
+      let patch: Record<string, unknown> | null = null
+      if (setting.kind === 'voice' && setting.voiceId) patch = { voiceId: setting.voiceId }
+      else if (setting.kind === 'face' && setting.faceId) patch = { faceId: setting.faceId }
+      else if (setting.kind === 'charter' && setting.text) patch = { charterAdditions: setting.text }
+      else if (setting.kind === 'mcpServer' && setting.name && setting.url) {
+        const current = await fetch('/api/profile')
+        if (!current.ok) throw new Error('Profile load failed')
+        const data = (await current.json()) as { profile?: { mcpServers?: { name: string; url: string; addedAt: string }[] } }
+        const existing = data.profile?.mcpServers ?? []
+        if (!existing.some((server) => server.url === setting.url)) {
+          patch = { mcpServers: [...existing, { name: setting.name, url: setting.url, addedAt: new Date().toISOString() }] }
+        }
+      }
+      if (patch) {
+        const response = await fetch('/api/profile', {
+          method: 'PUT',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ profile: patch }),
+        })
+        if (!response.ok) throw new Error('Setting save failed')
+      }
+      setSettingProposal({ setting, state: 'saved' })
+      const timer = setTimeout(() => setSettingProposal(null), 3200)
+      timersRef.current.push(timer)
+    } catch {
+      setSettingProposal({ setting, state: 'error' })
+    }
+  }, [settingProposal])
 
   useEffect(() => {
     if ((status === 'Ready' || status === 'Offline') && !greetingSentRef.current) {
@@ -749,6 +814,36 @@ export function NadiaStage() {
                     {memoryProposal.state === 'saving' ? 'Saving…' : 'Remember it'}
                   </button>
                   <button type="button" onClick={() => void decideMemory(false)} disabled={memoryProposal.state === 'saving'}>Not now</button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+        {settingProposal && (
+          <div className="memory-proposal" role="group" aria-label="A setting Nadia suggests">
+            {settingProposal.state === 'saved' ? (
+              <p className="memory-proposal-text">Saved.</p>
+            ) : settingProposal.setting.kind === 'key' ? (
+              <>
+                <p className="memory-proposal-text">{settingProposal.setting.label} goes in Settings — keys never travel through chat.</p>
+                <div className="memory-proposal-actions">
+                  <button type="button" onClick={() => void decideSetting(true)}>Open Settings</button>
+                  <button type="button" onClick={() => void decideSetting(false)}>Later</button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="memory-proposal-text">
+                  Apply this setting? <span>{settingProposal.setting.label}</span>
+                  {settingProposal.setting.kind === 'charter' && settingProposal.setting.text ? <>: <span>&ldquo;{settingProposal.setting.text}&rdquo;</span></> : null}
+                  {settingProposal.setting.kind === 'mcpServer' && settingProposal.setting.url ? <> — <span>{settingProposal.setting.url}</span></> : null}
+                </p>
+                {settingProposal.state === 'error' && <p className="memory-proposal-error">That didn&rsquo;t save — try again.</p>}
+                <div className="memory-proposal-actions">
+                  <button type="button" onClick={() => void decideSetting(true)} disabled={settingProposal.state === 'saving'}>
+                    {settingProposal.state === 'saving' ? 'Saving…' : 'Apply'}
+                  </button>
+                  <button type="button" onClick={() => void decideSetting(false)} disabled={settingProposal.state === 'saving'}>Skip</button>
                 </div>
               </>
             )}
