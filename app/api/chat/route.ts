@@ -835,7 +835,34 @@ export async function POST(request: Request) {
             for (const call of toolCalls) {
               let args: Record<string, unknown> = {}
               try { args = JSON.parse(call.args || '{}') as Record<string, unknown> } catch { args = {} }
-              const registered = registry.toolRegistry.get(call.name)
+              let registered = registry.toolRegistry.get(call.name)
+              if (!registered) {
+                // The model sometimes emits a tool's RAW name
+                // (glazyr_navigate) instead of the exposed name the
+                // registry keys (glazyr__glazyr_navigate) — the
+                // servers' own tool descriptions prime the raw
+                // names, and an exact-lookup miss used to end the
+                // matter: zero calls left the building and the "not
+                // available" feedback became her spoken answer
+                // (diagnosed Dec 15, natural browse turns failing
+                // while exact-name turns succeeded). Fall back to an
+                // UNAMBIGUOUS raw-name match — a registered entry
+                // whose underlying toolName is the emitted name, or
+                // whose exposed name ends with `__<emitted>` — and
+                // dispatch it normally. More than one match is a
+                // guess, and a guess is never made: the turn hears
+                // "not available" and the ambiguity is logged.
+                const matches = [...registry.toolRegistry.entries()].filter(
+                  ([exposed, entry]) => entry.toolName === call.name || exposed.endsWith(`__${call.name}`),
+                )
+                if (matches.length === 1) {
+                  const [exposed, entry] = matches[0]
+                  console.log(`[chat] tool name resolved by raw-name fallback: ${call.name} -> ${exposed}`)
+                  registered = entry
+                } else if (matches.length > 1) {
+                  console.error(`[chat] tool name ${call.name} matches more than one registered tool (${matches.map(([exposed]) => exposed).join(', ')}) — not dispatching`)
+                }
+              }
               let content: string
               if (!registered) {
                 content = `That tool (${call.name}) is not available.`
