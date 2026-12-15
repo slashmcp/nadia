@@ -5,6 +5,7 @@ import { ArrowUp, Captions, Check, Copy, Mic, MicOff, Volume2 } from 'lucide-rea
 import { LogLevel, SimliClient } from 'simli-client'
 import { signIn, signOut, useSession } from 'next-auth/react'
 import { SettingsPanel } from './settings-panel'
+import { ProofPanel } from './proof-panel'
 
 type Status = 'Connecting' | 'Ready' | 'Offline'
 type Message = { role: 'user' | 'assistant'; content: string }
@@ -863,6 +864,7 @@ export function NadiaStage() {
             )}
           </div>
         )}
+        <ProofPanel />
         <div className="conversation-controls">
           {captionsOn && visibleCaption && <div className="caption-box" aria-live="polite" aria-atomic="true"><CaptionText text={visibleCaption} /></div>}
           {snippet && (
