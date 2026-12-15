@@ -24,29 +24,11 @@ type SettingProposal = {
 }
 type SettingProposalState = { setting: SettingProposal; state: 'pending' | 'saving' | 'saved' | 'error'; errorText?: string }
 
-type Suggestion = { label: string; message: string; os?: 'windows' | 'linux' | 'ios' }
+type Suggestion = { label: string; message: string }
 
 const baseSuggestions: Suggestion[] = [
-  { label: 'What is Glazyr', message: 'What is Glazyr?' },
+  { label: 'Set me up', message: 'Set me up' },
 ]
-
-// One tap and Nadia walks the visitor through installing Glazyr on
-// THEIR system — the front door's whole job, as a button.
-const osSuggestions: Suggestion[] = [
-  { label: 'Windows', message: "I'm on Windows — walk me through installing Glazyr, step by step.", os: 'windows' },
-  { label: 'Linux', message: "I'm on Linux — walk me through installing Glazyr, step by step.", os: 'linux' },
-  { label: 'iOS', message: "I'm on iOS — how does Glazyr work for me?", os: 'ios' },
-]
-
-function detectVisitorOs(): 'windows' | 'linux' | 'ios' | null {
-  if (typeof navigator === 'undefined') return null
-  const ua = navigator.userAgent
-  if (/iPhone|iPad|iPod/i.test(ua)) return 'ios'
-  if (/Android/i.test(ua)) return null
-  if (/Windows/i.test(ua)) return 'windows'
-  if (/Linux/i.test(ua)) return 'linux'
-  return null
-}
 
 const initialGreeting = "Hi, I'm Nadia. Ask me anything — or tap a choice below."
 
@@ -181,11 +163,8 @@ export function NadiaStage() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const [avatarBroken, setAvatarBroken] = useState(false)
-  const [visitorOs, setVisitorOs] = useState<'windows' | 'linux' | 'ios' | null>(null)
   const accountMenuRef = useRef<HTMLDivElement | null>(null)
   const { data: session } = useSession()
-
-  useEffect(() => { setVisitorOs(detectVisitorOs()) }, [])
 
   useEffect(() => {
     if (!accountMenuOpen) return
@@ -201,12 +180,7 @@ export function NadiaStage() {
     }
   }, [accountMenuOpen])
 
-  const orderedSuggestions: Suggestion[] = [
-    ...baseSuggestions,
-    ...(visitorOs
-      ? [...osSuggestions.filter((suggestion) => suggestion.os === visitorOs), ...osSuggestions.filter((suggestion) => suggestion.os !== visitorOs)]
-      : osSuggestions),
-  ]
+  const orderedSuggestions: Suggestion[] = [...baseSuggestions]
   // The chip row follows the conversation: Nadia's own choices first,
   // then link buttons derived from her latest reply, and a code snippet
   // box when her reply carries a command. The static suggestion set is
@@ -874,7 +848,7 @@ export function NadiaStage() {
                   ? <a key={choice.label} className="suggestion-chip suggestion-chip-link" href={choice.url} target="_blank" rel="noreferrer">{choice.label}</a>
                   : <button key={choice.label} type="button" className="suggestion-chip" disabled={isThinking} onClick={() => void sendMessage(choice.message ?? choice.label)}>{choice.label}</button>)}
               {derivedLinks.map((link) => <a key={link.url} className="suggestion-chip suggestion-chip-link" href={link.url} target="_blank" rel="noreferrer">{link.label}</a>)}
-              {showStaticSuggestions && orderedSuggestions.map((suggestion) => <button key={suggestion.label} type="button" className={`suggestion-chip ${suggestion.os && suggestion.os === visitorOs ? 'suggestion-chip-detected' : ''}`} disabled={isThinking} onClick={() => void sendMessage(suggestion.message)}>{suggestion.label}</button>)}
+              {showStaticSuggestions && orderedSuggestions.map((suggestion) => <button key={suggestion.label} type="button" className="suggestion-chip" disabled={isThinking} onClick={() => void sendMessage(suggestion.message)}>{suggestion.label}</button>)}
             </div>
           )}
           <div className="voice-controls">
