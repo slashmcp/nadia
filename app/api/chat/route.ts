@@ -209,6 +209,16 @@ function extractSettingProposal(reply: string): { reply: string; setting: Settin
 // retries once. Warm instances skip the handshakes entirely — the
 // cache is best-effort by design, and a cold instance simply pays the
 // build once, exactly as every request used to.
+//
+// One exception, learned the hard way (Dec 15): the house Glazyr
+// handshake can flake once during a cold build — the endpoint is up,
+// the token is fine, the fetch just misses — and a registry built in
+// that moment used to be cached for the full TTL, blinding her browser
+// on that instance for ten minutes while she answered, truthfully but
+// uselessly, that the tool was not available. So the Glazyr handshake
+// is retried inline during the build, every failure is logged, and a
+// registry that still comes out without her is marked degraded and
+// only reused for seconds before a fresh build is attempted.
 type ToolRegistry = {
   builtAt: number
   openAiTools: unknown[]
@@ -216,10 +226,20 @@ type ToolRegistry = {
   configs: Map<string, McpServerConfig>
   clients: Map<string, McpClient>
   callChains: Map<string, Promise<unknown>>
+  /** True when Glazyr was configured for this build but no Glazyr
+   * client made it in — the registry works, but her browser is dark. */
+  houseGlazyrMissing: boolean
 }
 const REGISTRY_TTL_MS = 10 * 60 * 1000
+const DEGRADED_REGISTRY_TTL_MS = 30 * 1000
+const GLAZYR_BUILD_ATTEMPTS = 3
+const GLAZYR_RETRY_DELAYS_MS = [500, 1500]
 const registryCache = new Map<string, ToolRegistry>()
 const registryBuilds = new Map<string, Promise<ToolRegistry>>()
+
+function registryRetryDelay(ms: number): Promise<void> {
+  return new Promise((resolve) => { setTimeout(resolve, ms) })
+}
 
 function registryCacheKey(configs: McpServerConfig[]): string {
   return configs
@@ -235,36 +255,68 @@ async function buildToolRegistry(configs: McpServerConfig[]): Promise<ToolRegist
     configs: new Map(configs.map((config) => [config.slug, config])),
     clients: new Map(),
     callChains: new Map(),
+    houseGlazyrMissing: false,
+  }
+  const failures = new Map<string, string>()
+  // One server's handshake + tool list, folded into the entry. Throws
+  // when the server does not make it in — dead, errored, or answering
+  // with no tools; the caller decides whether that is worth a retry.
+  // A fresh client per call: a half-failed initialize can leave a
+  // session id behind, and a retry must not inherit it.
+  const loadServer = async (config: McpServerConfig): Promise<void> => {
+    const client = new McpClient(config)
+    await client.connect()
+    const tools = await client.listTools()
+    if (!tools.length) throw new Error(`${config.name} answered with no tools`)
+    entry.clients.set(config.slug, client)
+    for (const tool of tools) {
+      const exposed = `${config.slug}__${tool.name}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64)
+      if (entry.toolRegistry.has(exposed)) continue
+      entry.toolRegistry.set(exposed, { serverSlug: config.slug, toolName: tool.name })
+      entry.openAiTools.push({
+        type: 'function',
+        function: {
+          name: exposed,
+          description: `[${config.name}] ${tool.description ?? tool.name}`,
+          parameters: tool.inputSchema ?? { type: 'object', properties: {} },
+        },
+      })
+    }
   }
   await Promise.all(configs.map(async (config) => {
-    try {
-      const client = new McpClient(config)
-      await client.connect()
-      const tools = await client.listTools()
-      if (!tools.length) return
-      entry.clients.set(config.slug, client)
-      for (const tool of tools) {
-        const exposed = `${config.slug}__${tool.name}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64)
-        if (entry.toolRegistry.has(exposed)) continue
-        entry.toolRegistry.set(exposed, { serverSlug: config.slug, toolName: tool.name })
-        entry.openAiTools.push({
-          type: 'function',
-          function: {
-            name: exposed,
-            description: `[${config.name}] ${tool.description ?? tool.name}`,
-            parameters: tool.inputSchema ?? { type: 'object', properties: {} },
-          },
-        })
+    // Other servers keep the standing rule — fail once, skipped, never
+    // fatal. The house Glazyr server is retried with backoff: it is
+    // her own browser, and one transient miss must not cost her that.
+    const attempts = config.slug === 'glazyr' ? GLAZYR_BUILD_ATTEMPTS : 1
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      try {
+        await loadServer(config)
+        failures.delete(config.slug)
+        return
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        failures.set(config.slug, message)
+        if (config.slug === 'glazyr') {
+          console.error(`[chat] glazyr handshake failed during registry build (attempt ${attempt}/${attempts}): ${message}`)
+          if (attempt < attempts) await registryRetryDelay(GLAZYR_RETRY_DELAYS_MS[attempt - 1] ?? 1500)
+        }
       }
-    } catch { /* a dead server is skipped, never fatal */ }
+    }
   }))
+  entry.houseGlazyrMissing = configs.some((config) => config.slug === 'glazyr') && !entry.clients.has('glazyr')
+  console.log(`[chat] tool registry built: servers in [${[...entry.clients.keys()].join(', ')}]${failures.size ? `; failed: ${[...failures].map(([slug, message]) => `${slug} (${message})`).join(', ')}` : ''}${entry.houseGlazyrMissing ? '; house Glazyr MISSING — degraded registry, brief cache only' : ''}`)
   return entry
 }
 
 async function getToolRegistry(configs: McpServerConfig[]): Promise<ToolRegistry> {
   const key = registryCacheKey(configs)
   const cached = registryCache.get(key)
-  if (cached && Date.now() - cached.builtAt < REGISTRY_TTL_MS) return cached
+  // A degraded registry (house Glazyr configured but missing) expires
+  // in seconds rather than the full TTL, so the next request on this
+  // instance gets a fresh build — and a fresh set of Glazyr retries —
+  // instead of ten minutes of a dark browser.
+  const ttl = cached?.houseGlazyrMissing ? DEGRADED_REGISTRY_TTL_MS : REGISTRY_TTL_MS
+  if (cached && Date.now() - cached.builtAt < ttl) return cached
   const pending = registryBuilds.get(key)
   if (pending) return pending
   const build = buildToolRegistry(configs)
