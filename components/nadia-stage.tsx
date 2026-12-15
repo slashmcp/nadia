@@ -1014,7 +1014,7 @@ export function NadiaStage() {
         const shown = value.length > 900 ? `${value.slice(0, 900)}… (the code holds ${value.length} characters in all)` : value
         composed += `\nThe photo also held a code my browser decoded on my phone. Its exact contents: ${shown}`
         composed += /^https?:\/\/\S+$/i.test(value)
-          ? '\nPlease open that link with your browser and tell me what it actually leads to.'
+          ? '\nPlease open that link with your browser and tell me what it actually leads to. Start your reply by quoting the link exactly as I gave it.'
           : '\nPlease read those contents back to me exactly, word for word, and tell me what kind of code it is.'
       }
       if (question) composed += `\nMy question about it: ${question}`
