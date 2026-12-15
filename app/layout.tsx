@@ -4,8 +4,8 @@ import { AuthSessionProvider } from '@/components/session-provider'
 import './globals.css'
 
 export const metadata: Metadata = {
-  title: 'Nadia — Meet Glazyr',
-  description: 'Talk with Nadia, the front door to Glazyr. Ask about a faster, local way to read the web.',
+  title: 'Nadia — the MCP assistant you can call',
+  description: 'Meet Nadia, a personal agent with a face and a voice. Say "Set me up" and she gets you set up — bring your own API keys, connect your own MCP tools, and put her to work.',
   applicationName: 'Glazyr',
   icons: {
     icon: '/icon.svg',
