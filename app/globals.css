@@ -63,6 +63,31 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
 }
 .stage-video { z-index: -1; opacity: 0; transition: opacity 500ms ease; }
 .stage-video.is-visible { opacity: 1; }
+.stage-loader {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.15rem;
+  background: var(--background);
+  opacity: 1;
+  transition: opacity 450ms ease;
+}
+.stage-loader.is-leaving { opacity: 0; pointer-events: none; }
+.loader-identity { display: flex; flex-direction: column; align-items: center; gap: 0.75rem; }
+.loader-mark { width: 3.4rem; height: 3.4rem; font-size: 1.9rem; animation: loader-ring 2s ease-out infinite; }
+.loader-name { font-family: 'Russo One', sans-serif; font-size: 1.35rem; font-weight: 400; letter-spacing: 0.05em; color: var(--foreground); }
+.loader-status { display: inline-flex; align-items: center; gap: 0.5rem; color: rgb(245 247 246 / 66%); font-size: 0.82rem; letter-spacing: 0.02em; }
+.loader-dot { width: 0.45rem; height: 0.45rem; border-radius: 50%; background: var(--primary); animation: loader-pulse 1.4s ease-in-out infinite; }
+@keyframes loader-ring { 0% { box-shadow: 0 0 0 0 rgb(72 213 162 / 32%); } 100% { box-shadow: 0 0 0 16px rgb(72 213 162 / 0%); } }
+@keyframes loader-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) {
+  .stage-loader { transition: none; }
+  .loader-mark, .loader-dot { animation: none; }
+}
 .nadia-stage::before {
   position: absolute;
   z-index: -1;

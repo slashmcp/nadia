@@ -145,6 +145,9 @@ export function NadiaStage() {
   const speechClearGenRef = useRef(-1)
   const [status, setStatus] = useState<Status>('Connecting')
   const [faceOnline, setFaceOnline] = useState(false)
+  const [bootElapsed, setBootElapsed] = useState(false)
+  const [loaderMounted, setLoaderMounted] = useState(true)
+  const [loaderLeaving, setLoaderLeaving] = useState(false)
   const [captionsOn, setCaptionsOn] = useState(true)
   const [caption, setCaption] = useState('')
   const [isListening, setIsListening] = useState(false)
@@ -275,6 +278,24 @@ export function NadiaStage() {
       void audioContextRef.current?.close()
     }
   }, [changeStatus])
+
+  // Loading overlay: it covers the stage from the first paint and lifts
+  // the moment the face session resolves — Ready or Offline. A hard cap
+  // guarantees it can never trap the visitor, even if the session hangs
+  // past its own deadline; chat works either way.
+  useEffect(() => {
+    const cap = setTimeout(() => setBootElapsed(true), 12000)
+    return () => clearTimeout(cap)
+  }, [])
+
+  const booting = status === 'Connecting' && !bootElapsed
+
+  useEffect(() => {
+    if (booting || !loaderMounted) return
+    setLoaderLeaving(true)
+    const done = setTimeout(() => setLoaderMounted(false), 500)
+    return () => clearTimeout(done)
+  }, [booting, loaderMounted])
 
   const playPcmFallback = useCallback(async (pcm: ArrayBuffer) => {
     const context = audioContextRef.current ?? new AudioContext({ sampleRate: 16000 })
@@ -741,6 +762,18 @@ export function NadiaStage() {
 
   return (
     <main className="nadia-stage">
+      {loaderMounted && (
+        <div className={`stage-loader ${loaderLeaving ? 'is-leaving' : ''}`} role="status" aria-label="Nadia is connecting">
+          <div className="loader-identity">
+            <span className="brand-mark loader-mark" aria-hidden="true">Л</span>
+            <span className="loader-name">Nadia</span>
+          </div>
+          <div className="loader-status" aria-hidden="true">
+            <span className="loader-dot" />
+            <span>Connecting</span>
+          </div>
+        </div>
+      )}
       <div className="stage-photo" aria-hidden="true" />
       <video ref={videoRef} className={`stage-video ${faceOnline ? 'is-visible' : ''}`} autoPlay playsInline muted aria-hidden="true" tabIndex={-1} />
       <audio ref={simliAudioRef} autoPlay playsInline className="sr-only" />
