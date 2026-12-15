@@ -19,7 +19,7 @@ export const maxDuration = 60
 // ---------------------------------------------------------------------------
 
 const IMAGE_PATTERN = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=\s]+$/
-const MAX_IMAGE_CHARS = 5_600_000
+const MAX_IMAGE_CHARS = 4_400_000
 const MAX_DESCRIPTION_CHARS = 1200
 
 const VISION_PROMPT = 'Describe this photo factually in two to four sentences, for someone who cannot see it. Name the main objects, the setting, and any colors that matter. Quote any visible text exactly, word for word, inside quotation marks. If a person appears, describe only their clothing, posture, and general appearance — never guess who they are. If a QR code or barcode is present, say that one is present but do not try to read it. Do not speculate beyond what is visible.'
