@@ -12,6 +12,7 @@ import {
   recordSetupNudge,
 } from '@/lib/people'
 import { getPersonKey, personHasKey } from '@/lib/secrets'
+import { PERSONAL_LLM_PROVIDERS } from '@/lib/llm-providers'
 import { McpClient, type McpServerConfig } from '@/lib/mcp'
 import { DEFAULT_PROFILE, type McpServerEntry } from '@/lib/person'
 import { FACE_IDS, FACE_OPTIONS, VOICE_IDS, VOICE_OPTIONS } from '@/lib/profile-options'
@@ -380,16 +381,43 @@ async function callRegisteredTool(
 }
 
 /**
- * LLM providers a person can bring their own key for. Each exposes an
- * OpenAI-compatible chat endpoint, so the tool loop below speaks the
- * same protocol to all of them; only the base URL, model, and key
- * change. Precedence is the array order — the first key on file wins.
+ * One brain Nadia can answer on: the house Otari service, or a
+ * person's own provider key. Resolution (below) builds the ordered
+ * list of attempts for a turn — at most two: the opted-in personal
+ * brain first, the house brain as its fallback. The provider table
+ * itself lives in lib/llm-providers.ts, shared with save-time key
+ * validation in the profile route.
  */
-const PERSONAL_LLM_PROVIDERS = [
-  { kind: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5-mini' },
-  { kind: 'anthropic', label: 'Anthropic', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-5' },
-  { kind: 'gemini', label: 'Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash' },
-] as const
+interface BrainAttempt {
+  kind: 'house' | 'personal'
+  label: string
+  endpoint: string
+  key: string
+  model: string
+  temperature?: number
+  tokenLimitField: 'max_tokens' | 'max_completion_tokens'
+  reasoningEffort?: string
+  /** Whether this brain may be sent the tool list (terra cannot take
+   * tools on Chat Completions — see lib/llm-providers.ts). */
+  sendTools: boolean
+}
+
+/** An upstream chat endpoint answered non-OK. Carries the status and
+ * a slice of the error body so a failed brain attempt can be logged
+ * loudly — upstream chat failures used to be logged nowhere, which is
+ * how the Dec 15 personal-key 404 hid behind the generic error. */
+class UpstreamFailure extends Error {
+  status: number
+  body: string
+  constructor(status: number, body: string) {
+    super(`upstream answered ${status}`)
+    this.status = status
+    this.body = body
+  }
+}
+
+/** The visitor went away mid-generation; unwind without an error. */
+class ClientGoneError extends Error {}
 
 export async function POST(request: Request) {
   const baseUrl = process.env.LLM_BASE_URL
@@ -419,6 +447,7 @@ export async function POST(request: Request) {
   let personContext = ''
   let pendingSetupOffer: SetupOffer | null = null
   let savedServers: McpServerEntry[] = []
+  let brainPreference: 'house' | 'mine' = 'house'
   if (email) {
     await ensurePersonHome(email)
     const [profile, memory, charterAdditionsFile] = await Promise.all([
@@ -427,6 +456,7 @@ export async function POST(request: Request) {
       getPersonCharterAdditions(email),
     ])
     savedServers = profile.mcpServers
+    brainPreference = profile.brainPreference
     const additions = (charterAdditionsFile || profile.charterAdditions).trim()
     const remembered = memory.trim()
     if (additions) personContext += `\n\n## This person's additions to the charter\n${additions}`
@@ -552,62 +582,87 @@ export async function POST(request: Request) {
     personContext += `\n\n## This visitor is not signed in\nThey are chatting as a guest: no settings, no keys, nothing remembered about them. Step one of getting set up is the sign-in — everything else (their own keys, their tools, their settings) hangs off it. If your reply carries no offer of its own, one will be attached for you. If they decline or ignore it, drop it completely: never repeat the invitation in this conversation, and never let it get in the way of just answering them.`
   }
 
-  // Whose key pays for this reply (BYOK spec §3.2, extended Dec 13).
-  // A provider key of their own (OpenAI / Anthropic / Gemini) runs from
-  // the first reply — that is the point of bringing it — through that
-  // provider's OpenAI-compatible endpoint. Otherwise the house Otari
-  // key pays, metered against the free tier; once it is spent, their
-  // own Otari key — if they saved one — pays instead. A failing personal
-  // key NEVER falls back to the house key. Anonymous chat is the front
-  // door: house key, unmetered.
-  let usePersonalKey = false
-  let personalKey: string | null = null
-  let personalKeyLabel = 'Otari'
-  let llmBaseUrl = baseUrl
-  let llmModel = 'google/gemini-2.5-flash'
-  if (email) {
-    for (const provider of PERSONAL_LLM_PROVIDERS) {
-      if (!(await personHasKey(email, provider.kind))) continue
-      const key = await getPersonKey(email, provider.kind)
-      if (!key) {
-        // On file but unreadable (e.g. the encryption secret changed):
-        // the key on file cannot work — say so, never fall back.
-        return NextResponse.json(
-          { error: `Your ${provider.label} key didn’t work — check it in Settings.`, code: 'personal_key_rejected' },
-          { status: 502 },
-        )
+  // Whose brain answers this reply (Will's ruling, Dec 15 — for CHAT
+  // only, this supersedes the Dec 12/13 rule that a personal key ran
+  // from the first reply and never fell back). The free house service
+  // is the default for everyone, signed in or not. A personal key
+  // serves only when its owner opted in in Settings ("Run Nadia on:
+  // My key"); resolution then tries their provider keys (OpenAI >
+  // Anthropic > Gemini), then their Otari key — and ANY failure of a
+  // personal attempt (an unreadable key, an upstream error of any
+  // status, a thrown fetch, an empty reply) is logged loudly and the
+  // turn is retried ONCE on the house path, streamed normally, while
+  // their free tier lasts. The tier fence itself is unchanged: at the
+  // cap, only an opted-in working personal key runs; with none, the
+  // 402 below. Anonymous chat is the front door: house key, unmetered.
+  const houseEndpoint = `${baseUrl.replace(/\/+$/, '')}/chat/completions`
+  const makeHouseAttempt = (): BrainAttempt | null => {
+    const key = process.env.LLM_API_KEY
+    if (!key) return null
+    return { kind: 'house', label: 'Otari', endpoint: houseEndpoint, key, model: 'google/gemini-2.5-flash', temperature: 0.65, tokenLimitField: 'max_tokens', sendTools: true }
+  }
+  let attempts: BrainAttempt[] = []
+  if (!email) {
+    const house = makeHouseAttempt()
+    if (!house) return NextResponse.json({ error: 'Nadia’s chat service is not configured.' }, { status: 503 })
+    attempts = [house]
+  } else {
+    const usage = await getPersonUsage(email)
+    const tierLeft = FREE_TIER_HOUSE_REPLIES_PER_MONTH - usage.houseChatReplies
+    let personal: BrainAttempt | null = null
+    let unreadableKeyLabel: string | null = null
+    if (brainPreference === 'mine') {
+      for (const provider of PERSONAL_LLM_PROVIDERS) {
+        if (!(await personHasKey(email, provider.kind))) continue
+        const key = await getPersonKey(email, provider.kind)
+        if (!key) { unreadableKeyLabel = provider.label; break }
+        personal = {
+          kind: 'personal',
+          label: provider.label,
+          endpoint: `${provider.baseUrl.replace(/\/+$/, '')}/chat/completions`,
+          key,
+          model: provider.model,
+          temperature: provider.temperature,
+          tokenLimitField: provider.tokenLimitField,
+          reasoningEffort: provider.reasoningEffort,
+          sendTools: provider.chatCompletionsTools,
+        }
+        break
       }
-      personalKey = key
-      personalKeyLabel = provider.label
-      llmBaseUrl = provider.baseUrl
-      llmModel = provider.model
-      usePersonalKey = true
-      break
+      if (!personal && !unreadableKeyLabel && (await personHasKey(email, 'otari'))) {
+        const key = await getPersonKey(email, 'otari')
+        if (!key) unreadableKeyLabel = 'Otari'
+        else personal = { kind: 'personal', label: 'Otari', endpoint: houseEndpoint, key, model: 'google/gemini-2.5-flash', temperature: 0.65, tokenLimitField: 'max_tokens', sendTools: true }
+      }
     }
-    if (!usePersonalKey) {
-      const [hasOtari, usage] = await Promise.all([personHasKey(email, 'otari'), getPersonUsage(email)])
-      const tierLeft = FREE_TIER_HOUSE_REPLIES_PER_MONTH - usage.houseChatReplies
-      if (tierLeft <= 0) {
-        if (!hasOtari) {
-          return NextResponse.json(
-            { error: 'You’ve used this month’s free chats. Add an LLM key of your own in Settings — Otari, OpenAI, Gemini, or Anthropic — and Nadia runs on your key.', code: 'free_tier_exhausted' },
-            { status: 402 },
-          )
-        }
-        personalKey = await getPersonKey(email, 'otari')
-        if (!personalKey) {
-          return NextResponse.json(
-            { error: 'Your Otari key didn’t work — check it in Settings.', code: 'personal_key_rejected' },
-            { status: 502 },
-          )
-        }
-        usePersonalKey = true
+    if (unreadableKeyLabel) {
+      // On file but unreadable (e.g. the encryption secret changed).
+      // Logged loudly; while the tier lasts the house brain answers
+      // instead — the fallback this ruling exists for.
+      console.error(`[chat] personal ${unreadableKeyLabel} key on file could not be decrypted — the house brain will answer instead`)
+    }
+    if (personal) {
+      attempts = [personal]
+      if (tierLeft > 0) {
+        const house = makeHouseAttempt()
+        if (house) attempts.push(house)
       }
+    } else if (tierLeft > 0) {
+      const house = makeHouseAttempt()
+      if (!house) return NextResponse.json({ error: 'Nadia’s chat service is not configured.' }, { status: 503 })
+      attempts = [house]
+    } else if (unreadableKeyLabel) {
+      return NextResponse.json(
+        { error: `Your ${unreadableKeyLabel} key didn’t work — check it in Settings.`, code: 'personal_key_rejected' },
+        { status: 502 },
+      )
+    } else {
+      return NextResponse.json(
+        { error: 'You’ve used this month’s free chats. Add an LLM key of your own in Settings — Otari, OpenAI, Gemini, or Anthropic — or switch “Run Nadia on” to My key, and Nadia runs on your key.', code: 'free_tier_exhausted' },
+        { status: 402 },
+      )
     }
   }
-
-  const upstreamKey = usePersonalKey ? personalKey : process.env.LLM_API_KEY
-  if (!upstreamKey) return NextResponse.json({ error: 'Nadia’s chat service is not configured.' }, { status: 503 })
 
   // Tool loop registry: the MCP servers this conversation may call.
   // DeepWiki is built in (public, no key) so tool calling works out of
@@ -642,7 +697,6 @@ export async function POST(request: Request) {
   const registry = await getToolRegistry(serverConfigs)
   const openAiTools = registry.openAiTools
 
-  const endpoint = `${llmBaseUrl.replace(/\/+$/, '')}/chat/completions`
   const isSnapshotTurn = (messages.at(-1)?.content ?? '').startsWith('[Snapshot]')
   const systemContent = charter + identityNote + personContext + CHOICES_INSTRUCTIONS + SPOKEN_DELIVERY_INSTRUCTIONS + CAMERA_POINTER_INSTRUCTIONS + (openAiTools.length ? TOOLS_INSTRUCTIONS : '') + (isSnapshotTurn ? SNAPSHOT_INSTRUCTIONS : '')
   const convo: Record<string, unknown>[] = [
@@ -670,33 +724,40 @@ export async function POST(request: Request) {
         send({ type: 'error', error: message, ...(code ? { code } : {}) })
       }
       const finish = () => { try { controller.close() } catch { /* already closed */ } }
-      try {
-        let finalText: string | null = null
-        let finalEmitted = 0
+      // One full generation on one brain: the tool-round loop. Throws
+      // UpstreamFailure on a non-OK upstream answer (status + body
+      // attached, for the log), rethrows fetch/network errors, and
+      // reports an empty completion as an empty text. What a failure
+      // means is the caller's decision: a personal attempt falls back
+      // to the house brain; the house brain has nowhere left to fall.
+      // `progress.emitted` tracks how much text the visitor has
+      // actually been sent, so a fallback can retract it with a reset
+      // before the next brain streams.
+      const runGeneration = async (
+        attempt: BrainAttempt,
+        attemptConvo: Record<string, unknown>[],
+        progress: { emitted: number },
+      ): Promise<{ text: string; emitted: number }> => {
         for (let round = 0; round <= 3; round += 1) {
-          if (request.signal.aborted) { clientGone = true; break }
-          const upstream = await fetch(endpoint, {
+          if (request.signal.aborted) { clientGone = true; throw new ClientGoneError() }
+          const upstream = await fetch(attempt.endpoint, {
             method: 'POST',
-            headers: { authorization: `Bearer ${upstreamKey}`, 'content-type': 'application/json' },
+            headers: { authorization: `Bearer ${attempt.key}`, 'content-type': 'application/json' },
             body: JSON.stringify({
-              model: llmModel,
-              messages: convo,
-              temperature: 0.65,
-              max_tokens: 220,
+              model: attempt.model,
+              messages: attemptConvo,
+              ...(attempt.temperature !== undefined ? { temperature: attempt.temperature } : {}),
+              ...(attempt.reasoningEffort ? { reasoning_effort: attempt.reasoningEffort } : {}),
+              [attempt.tokenLimitField]: 220,
               stream: true,
-              ...(openAiTools.length ? { tools: openAiTools, tool_choice: 'auto' } : {}),
+              ...(openAiTools.length && attempt.sendTools ? { tools: openAiTools, tool_choice: 'auto' } : {}),
             }),
             signal: AbortSignal.timeout(45000),
             cache: 'no-store',
           })
           if (!upstream.ok || !upstream.body) {
-            if (usePersonalKey && (upstream.status === 401 || upstream.status === 403)) {
-              fail(`Your ${personalKeyLabel} key didn’t work — check it in Settings.`, 'personal_key_rejected')
-            } else {
-              fail('Nadia can’t reply right now. Please try again.')
-            }
-            finish()
-            return
+            const errorBody = upstream.body ? (await upstream.text().catch(() => '')).slice(0, 600) : ''
+            throw new UpstreamFailure(upstream.status, errorBody)
           }
           // Consume the round's SSE stream. Text is emitted as it grows,
           // but never into a trailing [CHOICES:]/[REMEMBER:] line that
@@ -713,7 +774,7 @@ export async function POST(request: Request) {
           while (!streamDone) {
             const { done, value } = await reader.read()
             if (done) break
-            if (clientGone) { try { await reader.cancel() } catch { /* already closed */ } finish(); return }
+            if (clientGone) { try { await reader.cancel() } catch { /* already closed */ } throw new ClientGoneError() }
             sseBuffer += decoder.decode(value, { stream: true })
             let newline = -1
             while ((newline = sseBuffer.indexOf('\n')) >= 0) {
@@ -733,6 +794,7 @@ export async function POST(request: Request) {
                   if (safe > emitted) {
                     send({ type: 'delta', text: roundText.slice(emitted, safe) })
                     emitted = safe
+                    progress.emitted = emitted
                   }
                 }
               }
@@ -740,11 +802,19 @@ export async function POST(request: Request) {
                 sawToolDelta = true
                 for (const rawCall of delta.tool_calls as Record<string, unknown>[]) {
                   const index = typeof rawCall.index === 'number' ? rawCall.index : 0
-                  const entry = toolMap.get(index) ?? { id: '', name: '', args: '' }
+                  const entry = toolMap.get(index) ?? { id: '', name: '', args: '', extra: undefined as unknown }
                   if (typeof rawCall.id === 'string' && rawCall.id) entry.id = rawCall.id
                   const fn = (rawCall.function ?? {}) as Record<string, unknown>
                   if (typeof fn.name === 'string') entry.name += fn.name
                   if (typeof fn.arguments === 'string') entry.args += fn.arguments
+                  // Gemini 3 models attach a thought_signature to
+                  // each function call (extra_content.google) and
+                  // REQUIRE it echoed back with the call on the next
+                  // round — without it the follow-up request 400s
+                  // ("Function call is missing a thought_signature").
+                  // Carry whatever the upstream sent, verbatim; other
+                  // providers never send the field.
+                  if (rawCall.extra_content && typeof rawCall.extra_content === 'object') entry.extra = rawCall.extra_content
                   toolMap.set(index, entry)
                 }
               }
@@ -752,13 +822,14 @@ export async function POST(request: Request) {
           }
           const toolCalls = [...toolMap.values()].filter((call) => call.name)
           if (toolCalls.length && round < 3) {
-            convo.push({
+            attemptConvo.push({
               role: 'assistant',
               content: roundText || null,
               tool_calls: toolCalls.map((call, index) => ({
                 id: call.id || `call_${round}_${index}`,
                 type: 'function',
                 function: { name: call.name, arguments: call.args || '{}' },
+                ...(call.extra ? { extra_content: call.extra } : {}),
               })),
             })
             for (const call of toolCalls) {
@@ -775,19 +846,74 @@ export async function POST(request: Request) {
                   content = `The tool failed: ${reason instanceof Error ? reason.message : 'unknown error'}. Tell the visitor what you could not check.`
                 }
               }
-              convo.push({ role: 'tool', tool_call_id: call.id || '', content })
+              attemptConvo.push({ role: 'tool', tool_call_id: call.id || '', content })
             }
             // Anything the visitor saw or heard from this round was a
             // preamble to a tool call, not the reply — take it back.
             if (emitted > 0) send({ type: 'reset' })
+            progress.emitted = 0
             continue
           }
-          finalText = roundText
-          finalEmitted = emitted
-          break
+          return { text: roundText, emitted }
+        }
+        return { text: '', emitted: 0 }
+      }
+      try {
+        let servedAttempt: BrainAttempt | null = null
+        let finalText: string | null = null
+        let finalEmitted = 0
+        for (let index = 0; index < attempts.length; index += 1) {
+          const attempt = attempts[index]
+          const progress = { emitted: 0 }
+          try {
+            const result = await runGeneration(attempt, convo.slice(), progress)
+            if (!result.text.trim()) {
+              if (attempt.kind === 'personal') {
+                console.error(`[chat] personal brain answered with an empty reply (provider ${attempt.label}, model ${attempt.model}) — falling back to the house brain`)
+                if (index + 1 < attempts.length) {
+                  if (progress.emitted > 0) send({ type: 'reset' })
+                  continue
+                }
+                fail('Nadia can’t reply right now. Please try again.')
+                finish()
+                return
+              }
+              console.error(`[chat] house brain answered with an empty reply (model ${attempt.model})`)
+              fail('Nadia can’t reply right now. Please try again.')
+              finish()
+              return
+            }
+            servedAttempt = attempt
+            finalText = result.text
+            finalEmitted = result.emitted
+            break
+          } catch (err) {
+            if (err instanceof ClientGoneError) { finish(); return }
+            const detail = err instanceof UpstreamFailure
+              ? `upstream status ${err.status}${err.body ? `: ${err.body}` : ''}`
+              : err instanceof Error ? err.message : String(err)
+            if (attempt.kind === 'personal') {
+              console.error(`[chat] personal brain failed (provider ${attempt.label}, model ${attempt.model}): ${detail} — falling back to the house brain`)
+              if (index + 1 < attempts.length) {
+                if (progress.emitted > 0) send({ type: 'reset' })
+                continue
+              }
+              if (err instanceof UpstreamFailure && (err.status === 401 || err.status === 403)) {
+                fail(`Your ${attempt.label} key didn’t work — check it in Settings.`, 'personal_key_rejected')
+              } else {
+                fail('Nadia can’t reply right now. Please try again.')
+              }
+              finish()
+              return
+            }
+            console.error(`[chat] house brain failed (model ${attempt.model}): ${detail}`)
+            fail('Nadia can’t reply right now. Please try again.')
+            finish()
+            return
+          }
         }
         if (clientGone) { finish(); return }
-        if (finalText === null || !finalText.trim()) {
+        if (!servedAttempt || finalText === null || !finalText.trim()) {
           fail('Nadia can’t reply right now. Please try again.')
           finish()
           return
@@ -816,11 +942,13 @@ export async function POST(request: Request) {
         const remaining = reply.slice(Math.max(0, finalEmitted - leadingTrim))
         if (remaining) send({ type: 'delta', text: remaining })
 
-        // Only successful house-key replies count against the free
-        // tier, counted after the reply arrived and before the done
-        // event. A person on their own key is never metered.
+        // Only successful house-brain replies count against the free
+        // tier — including a house reply that served as the fallback
+        // for a failed personal attempt — counted after the reply
+        // arrived and before the done event. A reply served by the
+        // person's own key is never metered.
         let tier: { houseRepliesLeft: number } | { onPersonalKey: true } | undefined
-        if (usePersonalKey) {
+        if (servedAttempt.kind === 'personal') {
           tier = { onPersonalKey: true }
         } else if (email) {
           const usage = await incrementHouseChatUsage(email)
@@ -835,7 +963,8 @@ export async function POST(request: Request) {
           ...(choices.length ? { choices } : {}),
           ...(tier ? { tier } : {}),
         })
-      } catch {
+      } catch (err) {
+        console.error(`[chat] reply failed unexpectedly: ${err instanceof Error ? err.message : String(err)}`)
         fail('Nadia can’t reply right now. Please try again.')
       }
       finish()

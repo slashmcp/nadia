@@ -119,6 +119,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
     const patch: Record<string, unknown> = {
       faceId: profile.faceId,
       voiceId: profile.voiceId,
+      brainPreference: profile.brainPreference,
       charterAdditions: profile.charterAdditions,
       memoryMd,
       mcpServers,
@@ -291,6 +292,35 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
               </div>
               {!simliRef && <p className="env-hint">Your own face session. <a className="settings-key-link" href="https://app.simli.com" target="_blank" rel="noreferrer">Get one</a></p>}
               {simliRef && usage?.lastMintFailedAt && !clearSimliKey && <p className="env-hint">Last face check failed — paste a fresh key.</p>}
+            </div>
+
+            <div className="env-row">
+              <span className="env-key" id="settings-brain-key">Run Nadia on</span>
+              <div className="env-value" role="radiogroup" aria-labelledby="settings-brain-key">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={profile.brainPreference !== 'mine'}
+                  className={`env-chip ${profile.brainPreference !== 'mine' ? 'env-chip-on' : ''}`}
+                  onClick={() => update({ brainPreference: 'house' })}
+                >
+                  Free house service
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={profile.brainPreference === 'mine'}
+                  className={`env-chip ${profile.brainPreference === 'mine' ? 'env-chip-on' : ''}`}
+                  onClick={() => update({ brainPreference: 'mine' })}
+                >
+                  My key
+                </button>
+              </div>
+              <p className="env-hint">
+                {profile.brainPreference === 'mine'
+                  ? 'Your own LLM key below runs her chat, unmetered. If it ever fails, the free house service answers instead.'
+                  : 'The free house service runs her chat. Keys below stay unused until you switch to My key.'}
+              </p>
             </div>
 
             <div className="env-row">

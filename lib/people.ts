@@ -126,6 +126,7 @@ function mergeProfile(value: unknown): PersonProfile {
     openaiKeyRef: typeof stored.openaiKeyRef === 'string' ? stored.openaiKeyRef : null,
     geminiKeyRef: typeof stored.geminiKeyRef === 'string' ? stored.geminiKeyRef : null,
     anthropicKeyRef: typeof stored.anthropicKeyRef === 'string' ? stored.anthropicKeyRef : null,
+    brainPreference: stored.brainPreference === 'mine' ? 'mine' : 'house',
     mcpTools: Array.isArray(stored.mcpTools) ? stored.mcpTools.filter((tool): tool is string => typeof tool === 'string') : [],
     mcpServers: parseMcpServers(stored.mcpServers),
     charterAdditions: typeof stored.charterAdditions === 'string' ? stored.charterAdditions : '',

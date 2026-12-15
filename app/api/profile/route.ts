@@ -22,6 +22,7 @@ import {
   type PersonKeyKind,
 } from '@/lib/secrets'
 import { FACE_IDS, VOICE_IDS } from '@/lib/profile-options'
+import { personalProvider } from '@/lib/llm-providers'
 
 export const runtime = 'nodejs'
 
@@ -96,7 +97,18 @@ async function validateOtariKey(rawKey: string): Promise<'ok' | 'rejected' | 'un
   }
 }
 
-/** Prove a candidate LLM provider key authenticates (model list only — spends nothing). */
+/**
+ * Prove a candidate LLM provider key actually works for Nadia: first
+ * that it authenticates (model list — spends nothing), then that it
+ * can chat on the EXACT model the chat route will call for this
+ * provider (lib/llm-providers.ts — a one-line test chat, the smallest
+ * spend that proves the pairing). The second step exists because a
+ * key can list models happily while the routed model 404s for it —
+ * Google retired gemini-2.5-flash for new-user keys, and every such
+ * key saved cleanly under list-only validation, then failed at every
+ * chat turn (diagnosed Dec 15). A pairing that cannot chat fails
+ * here, at save time, with a plain message.
+ */
 async function validateProviderKey(kind: 'openai' | 'gemini' | 'anthropic', rawKey: string): Promise<'ok' | 'rejected' | 'unreachable'> {
   try {
     const url = kind === 'openai'
@@ -108,8 +120,36 @@ async function validateProviderKey(kind: 'openai' | 'gemini' | 'anthropic', rawK
       ? { 'x-api-key': rawKey, 'anthropic-version': '2023-06-01' }
       : { authorization: `Bearer ${rawKey}` }
     const response = await fetch(url, { headers, signal: AbortSignal.timeout(10000), cache: 'no-store' })
+    if (!response.ok) {
+      // 400 counts as a rejection too: Google answers a bad key with
+      // 400 API_KEY_INVALID even on the model list, and a bare GET
+      // with an auth header has no request shape of ours to blame.
+      if (response.status === 400 || response.status === 401 || response.status === 403) return 'rejected'
+      return 'unreachable'
+    }
+  } catch {
+    return 'unreachable'
+  }
+  const provider = personalProvider(kind)
+  try {
+    const response = await fetch(`${provider.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${rawKey}`, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: provider.model,
+        messages: [{ role: 'user', content: 'Say ok.' }],
+        ...(provider.temperature !== undefined ? { temperature: provider.temperature } : {}),
+        ...(provider.reasoningEffort ? { reasoning_effort: provider.reasoningEffort } : {}),
+        [provider.tokenLimitField]: 16,
+      }),
+      signal: AbortSignal.timeout(15000),
+      cache: 'no-store',
+    })
     if (response.ok) return 'ok'
-    if (response.status === 401 || response.status === 403) return 'rejected'
+    // 400 included: the request shape is identical for every key (a
+    // real key passes it — see the harness), so a 400 here is the
+    // key's own problem (e.g. Google's API_KEY_INVALID), not ours.
+    if (response.status === 400 || response.status === 401 || response.status === 403 || response.status === 404) return 'rejected'
     return 'unreachable'
   } catch {
     return 'unreachable'
@@ -376,6 +416,12 @@ export async function PUT(request: Request) {
     }
     next.mcpServers = servers
     next.mcpTools = servers.map((server) => server.name)
+  }
+  if ('brainPreference' in fields) {
+    if (fields.brainPreference !== 'house' && fields.brainPreference !== 'mine') {
+      return badRequest('Please choose how Nadia runs — the free house service or your own key.')
+    }
+    next.brainPreference = fields.brainPreference
   }
   if ('charterAdditions' in fields) {
     if (typeof fields.charterAdditions !== 'string' || fields.charterAdditions.length > MAX_CHARTER_LENGTH) {

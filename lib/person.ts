@@ -30,6 +30,14 @@ export interface PersonProfile {
   geminiKeyRef: string | null
   /** Reference to the person's own Anthropic API key — when present, Nadia's chat runs on it. Never the key itself. */
   anthropicKeyRef: string | null
+  /**
+   * Whose brain runs this person's chat (Will's ruling, Dec 15):
+   * 'house' — the free house service is the default for everyone;
+   * 'mine' — the person opted in to running on their own LLM key
+   * (with the house service as the fallback when their key fails).
+   * Keys on file are never used for chat unless this says 'mine'.
+   */
+  brainPreference: 'house' | 'mine'
   /** Names of the MCP tools this person has connected. */
   mcpTools: string[]
   /** MCP servers this person has saved in Settings. */
@@ -49,6 +57,7 @@ export const DEFAULT_PROFILE: PersonProfile = {
   openaiKeyRef: null,
   geminiKeyRef: null,
   anthropicKeyRef: null,
+  brainPreference: 'house',
   mcpTools: [],
   mcpServers: [],
   charterAdditions: '',
