@@ -223,6 +223,7 @@ export function NadiaStage() {
   const streamRef = useRef<MediaStream | null>(null)
   const cameraVideoRef = useRef<HTMLVideoElement>(null)
   const cameraStreamRef = useRef<MediaStream | null>(null)
+  const photoInputRef = useRef<HTMLInputElement>(null)
   const audioContextRef = useRef<AudioContext | null>(null)
   const playingSourceRef = useRef<AudioBufferSourceNode | null>(null)
   const statusRef = useRef<Status>('Connecting')
@@ -248,6 +249,7 @@ export function NadiaStage() {
   const [caption, setCaption] = useState('')
   const [isListening, setIsListening] = useState(false)
   const [cameraOpen, setCameraOpen] = useState(false)
+  const [photoFallback, setPhotoFallback] = useState(false)
   const [seeing, setSeeing] = useState(false)
   const [isThinking, setIsThinking] = useState(false)
   const [proofRunning, setProofRunning] = useState(false)
@@ -931,7 +933,10 @@ export function NadiaStage() {
   // tried for a QR/barcode decode on this device, sent to /api/see
   // for a text description, and the description — plus any decoded
   // payload, verbatim — becomes the chat turn. The photo itself never
-  // leaves this flow and is stored nowhere.
+  // leaves this flow and is stored nowhere. If the camera cannot
+  // open at all (permission denied for good, or no camera), the
+  // system photo picker feeds the same pipeline instead — one
+  // deliberate pick, and no camera permission is needed for it.
   // ------------------------------------------------------------------
   const stopCamera = useCallback(() => {
     cameraStreamRef.current?.getTracks().forEach((track) => track.stop())
@@ -940,23 +945,56 @@ export function NadiaStage() {
     setCameraOpen(false)
   }, [])
 
+  // When the camera cannot open, the conversation must not dead-end:
+  // she says one plain sentence in her voice — with the exact
+  // recovery when permission is the blocker — and the stage offers
+  // the file fallback ("Take or pick a photo"), which needs no
+  // camera permission at all. No error codes, no dead button.
+  const offerPhotoFallback = useCallback((sentence: string) => {
+    setMessages((current) => [...current, { role: 'assistant', content: sentence }])
+    setCaption(sentence)
+    speakText(sentence)
+    setPhotoFallback(true)
+  }, [speakText])
+
   const openCamera = useCallback(async () => {
     if (cameraOpen || isThinking || proofRunningRef.current) return
     setError('')
+    // A camera already sitting in the browser's "denied" state never
+    // shows a permission popup again — getUserMedia would reject
+    // instantly and the button would look dead. Where the
+    // Permissions API exists, check first and go straight to the
+    // recovery sentence + fallback. 'prompt' and 'granted' proceed
+    // to getUserMedia normally (the browser shows its popup).
+    let permissionState: PermissionState | null = null
     try {
-      if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera unavailable')
+      const permissionStatus = await navigator.permissions?.query({ name: 'camera' as PermissionName })
+      permissionState = permissionStatus?.state ?? null
+    } catch { permissionState = null }
+    if (permissionState === 'denied') {
+      offerPhotoFallback('I can’t open your camera — your browser has it blocked for this site. To allow it: tap the icon at the left of the address bar, then Permissions, then Camera, then Allow, and tap the camera button again — or use “Take or pick a photo” below, which needs no camera permission.')
+      return
+    }
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('Camera unavailable', 'NotFoundError')
       const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false })
       cameraStreamRef.current = stream
+      setPhotoFallback(false)
       setCameraOpen(true)
-    } catch {
-      // Permission denied (or no camera): one plain sentence in the
-      // conversation, in her voice — no dead button, no error codes.
-      const sentence = 'I can’t open your camera — it needs permission in your browser’s site settings, or you can just tell me what you’re looking at.'
-      setMessages((current) => [...current, { role: 'assistant', content: sentence }])
-      setCaption(sentence)
-      speakText(sentence)
+    } catch (reason) {
+      const errorName = (reason as { name?: string } | null)?.name
+      if (errorName === 'NotAllowedError' || errorName === 'SecurityError') {
+        // Denied at the prompt (or pre-denied in a browser without
+        // the Permissions API): same recovery, same fallback.
+        offerPhotoFallback('I can’t open your camera — your browser has it blocked for this site. To allow it: tap the icon at the left of the address bar, then Permissions, then Camera, then Allow, and tap the camera button again — or use “Take or pick a photo” below, which needs no camera permission.')
+      } else {
+        // NotFoundError / OverconstrainedError / unavailable: no
+        // camera this browser can offer — the fallback is the whole
+        // answer, not an apology trail.
+        offerPhotoFallback('I can’t find a camera to open on this device — but take or pick a photo with the button below and I’ll look at it just the same.')
+      }
     }
-  }, [cameraOpen, isThinking, speakText])
+  }, [cameraOpen, isThinking, offerPhotoFallback])
 
   // Attach the stream once the viewfinder is mounted; Escape closes
   // it without a capture.
@@ -972,20 +1010,14 @@ export function NadiaStage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [cameraOpen, stopCamera])
 
-  const captureSnapshot = useCallback(async () => {
-    const video = cameraVideoRef.current
-    if (!video || !video.videoWidth || !video.videoHeight || seeing) return
+  // The one snapshot pipeline, shared by the live camera frame and
+  // the file fallback: try the frame for a local QR/barcode decode,
+  // downscale it for the trip to /api/see, and compose the chat turn
+  // from the returned description (plus any decoded payload,
+  // verbatim). The image itself is never stored — only that text
+  // rides into the conversation.
+  const processSnapshotCanvas = useCallback(async (captureCanvas: HTMLCanvasElement) => {
     const question = input.trim()
-    // Capture near viewfinder size (capped) — big enough for the
-    // local decoder — then downscale again for the trip to /api/see.
-    const captureCanvas = document.createElement('canvas')
-    const captureScale = Math.min(1, 1600 / Math.max(video.videoWidth, video.videoHeight))
-    captureCanvas.width = Math.round(video.videoWidth * captureScale)
-    captureCanvas.height = Math.round(video.videoHeight * captureScale)
-    const captureContext = captureCanvas.getContext('2d')
-    if (!captureContext) { stopCamera(); return }
-    captureContext.drawImage(video, 0, 0, captureCanvas.width, captureCanvas.height)
-    stopCamera()
     setSeeing(true)
     setError('')
     try {
@@ -1024,7 +1056,54 @@ export function NadiaStage() {
     } finally {
       setSeeing(false)
     }
-  }, [input, seeing, sendMessage, stopCamera])
+  }, [input, sendMessage])
+
+  const captureSnapshot = useCallback(async () => {
+    const video = cameraVideoRef.current
+    if (!video || !video.videoWidth || !video.videoHeight || seeing) return
+    // Capture near viewfinder size (capped) — big enough for the
+    // local decoder — then downscale again for the trip to /api/see.
+    const captureCanvas = document.createElement('canvas')
+    const captureScale = Math.min(1, 1600 / Math.max(video.videoWidth, video.videoHeight))
+    captureCanvas.width = Math.round(video.videoWidth * captureScale)
+    captureCanvas.height = Math.round(video.videoHeight * captureScale)
+    const captureContext = captureCanvas.getContext('2d')
+    if (!captureContext) { stopCamera(); return }
+    captureContext.drawImage(video, 0, 0, captureCanvas.width, captureCanvas.height)
+    stopCamera()
+    await processSnapshotCanvas(captureCanvas)
+  }, [seeing, stopCamera, processSnapshotCanvas])
+
+  // File fallback: when the camera cannot open (permission denied
+  // for good, or no camera at all), the visitor takes or picks a
+  // photo through the system picker — on Android that opens the
+  // native camera with NO web camera permission involved. The
+  // chosen file becomes a canvas and enters the exact pipeline the
+  // live frame uses; one deliberate pick, same privacy shape.
+  const onPhotoFilePicked = useCallback(async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file || seeing || isThinking) return
+    setPhotoFallback(false)
+    if (!file.type.startsWith('image/')) {
+      setError('That photo didn’t come through as an image I can look at — please try another one.')
+      return
+    }
+    try {
+      const bitmap = await createImageBitmap(file)
+      const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height))
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.round(bitmap.width * scale)
+      canvas.height = Math.round(bitmap.height * scale)
+      const context = canvas.getContext('2d')
+      if (!context) throw new Error('Snapshot unavailable')
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+      bitmap.close()
+      await processSnapshotCanvas(canvas)
+    } catch {
+      setError('That photo didn’t come through as an image I can look at — please try another one.')
+    }
+  }, [seeing, isThinking, processSnapshotCanvas])
 
   const submitText = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -1159,6 +1238,15 @@ export function NadiaStage() {
               {showStaticSuggestions && orderedSuggestions.map((suggestion) => <button key={suggestion.label} type="button" className="suggestion-chip" disabled={isThinking || proofRunning} onClick={() => suggestion.action ? void runProof(suggestion.action === 'mcp-proof' ? 'mcp' : 'x402') : void sendMessage(suggestion.message)}>{suggestion.label}</button>)}
             </div>
           )}
+          {photoFallback && (
+            <div className="photo-fallback" role="group" aria-label="Show Nadia a photo without opening the camera">
+              <button type="button" className="photo-fallback-button" disabled={isThinking || seeing} onClick={() => photoInputRef.current?.click()}>
+                <Camera aria-hidden="true" /> Take or pick a photo
+              </button>
+              <button type="button" className="photo-fallback-dismiss" onClick={() => setPhotoFallback(false)}>Not now</button>
+            </div>
+          )}
+          <input ref={photoInputRef} type="file" accept="image/*" capture="environment" className="sr-only" tabIndex={-1} aria-hidden="true" onChange={(event) => void onPhotoFilePicked(event)} />
           <div className="voice-controls">
             <div className="voice-bars" role="img" aria-label="Microphone level — lights up only while your microphone hears you">
               {bars.map((level, index) => <span key={index} style={{ '--bar-level': level, '--bar-index': index } as React.CSSProperties} />)}

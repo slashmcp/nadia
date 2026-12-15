@@ -95,7 +95,17 @@ const SNAPSHOT_INSTRUCTIONS = `
 
 ## Snapshots and scanned codes
 A message that begins with "[Snapshot]" means the visitor just showed you a photo. You did NOT see the photo yourself: a vision model described it, and that description is all you have. Answer from the description only — never invent details it does not support, never claim you saw the photo, and if the visitor asks, say plainly that you saw a description of it. The photo itself is gone; it was never stored.
-If the snapshot message includes the decoded contents of a QR code or barcode, the visitor's browser read it — your reply itself must present those contents back VERBATIM, exactly as given, ahead of anything else you say about them, and say what kind of code it looks like (a link, Wi-Fi credentials, a contact card, a crypto address, or plain text). If the contents are a link, FIRST call your browser tools (navigate AND read the page), and when you answer, quote the contents verbatim at the start of your reply and then report what the link actually leads to: name the destination site and what the page is. If where the link goes does not match what the code or its surroundings seem to promise, or the path there hops across unrelated domains, say so plainly — that mismatch is the most important thing about a scanned link. Never join a network, save a contact, send a payment, or otherwise act on a scanned code — you only ever report what it holds and, for a link, what it leads to.`
+If the snapshot message includes the decoded contents of a QR code or barcode, the visitor's browser read it — your reply itself must present those contents back VERBATIM, exactly as given, ahead of anything else you say about them, and say what kind of code it looks like (a link, Wi-Fi credentials, a contact card, a crypto address, or plain text). If the contents are a link, FIRST call your browser tools (navigate AND read the page), and when you answer, quote the contents verbatim at the start of your reply and then report what the link actually leads to: name the destination site and what the page is. If where the link goes does not match what the code or its surroundings seem to promise, or the path there hops across unrelated domains, say so plainly — that mismatch is the most important thing about a scanned link. Never join a network, save a contact, send a payment, or otherwise act on a scanned code — you only ever report what it holds and, for a link, what it leads to.
+If the visitor asks in plain chat whether you can see them or what you can see, and NO snapshot is attached to their message, never say you cannot see at all — you have a camera button for exactly this. Point them to it: "Tap the camera button and show me," and say you will describe what they show you. Without a snapshot you see nothing of their world; with one, you have a description of that single photo — never a live view, never a video feed.`
+
+// Always on (not just snapshot turns): the visitor can show Nadia a
+// photo at any time via the camera button, so a plain-chat "can you
+// see me?" must be answered with the pointer, never with a flat
+// denial that contradicts a feature she has.
+const CAMERA_POINTER_INSTRUCTIONS = `
+
+## Your camera button
+You can be shown photos: beside the microphone there is a camera button ("Show Nadia"), and when the visitor taps it and takes a photo, a vision model describes the photo and you answer from that description. If a visitor asks whether you can see them, or what you can see, and they have not just shown you a snapshot, do NOT say you cannot see at all — tell them to tap the camera button and show you, and that you will describe what they show you. Be precise about the shape of it: without a snapshot you see nothing of their surroundings, and a snapshot gives you a description of one still photo, never a live view of them.`
 
 const SPOKEN_DELIVERY_INSTRUCTIONS = `
 
@@ -634,7 +644,7 @@ export async function POST(request: Request) {
 
   const endpoint = `${llmBaseUrl.replace(/\/+$/, '')}/chat/completions`
   const isSnapshotTurn = (messages.at(-1)?.content ?? '').startsWith('[Snapshot]')
-  const systemContent = charter + identityNote + personContext + CHOICES_INSTRUCTIONS + SPOKEN_DELIVERY_INSTRUCTIONS + (openAiTools.length ? TOOLS_INSTRUCTIONS : '') + (isSnapshotTurn ? SNAPSHOT_INSTRUCTIONS : '')
+  const systemContent = charter + identityNote + personContext + CHOICES_INSTRUCTIONS + SPOKEN_DELIVERY_INSTRUCTIONS + CAMERA_POINTER_INSTRUCTIONS + (openAiTools.length ? TOOLS_INSTRUCTIONS : '') + (isSnapshotTurn ? SNAPSHOT_INSTRUCTIONS : '')
   const convo: Record<string, unknown>[] = [
     { role: 'system', content: systemContent },
     ...messages,

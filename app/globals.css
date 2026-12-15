@@ -235,6 +235,12 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
 .camera-button svg { width: 1.1rem; height: 1.1rem; }
 .camera-button:hover:not(:disabled) { border-color: rgb(255 255 255 / 54%); transform: translateY(-50%) scale(1.05); }
 .camera-button:disabled { cursor: wait; opacity: 0.55; }
+.photo-fallback { display: flex; align-items: center; justify-content: center; gap: 0.6rem; margin-bottom: 0.65rem; }
+.photo-fallback-button { display: inline-flex; align-items: center; gap: 0.45rem; min-height: 2.6rem; padding: 0.55rem 1.1rem; border: 0; border-radius: 999px; background: var(--primary); color: var(--primary-foreground); font-size: 0.85rem; font-weight: 700; cursor: pointer; box-shadow: 0 10px 30px rgb(0 0 0 / 35%); }
+.photo-fallback-button svg { width: 1rem; height: 1rem; }
+.photo-fallback-button:disabled { cursor: wait; opacity: 0.55; }
+.photo-fallback-dismiss { min-height: 2.6rem; padding: 0.5rem 0.9rem; border: 1px solid rgb(255 255 255 / 30%); border-radius: 999px; background: rgb(12 16 17 / 58%); color: var(--foreground); font-size: 0.82rem; font-weight: 650; cursor: pointer; backdrop-filter: blur(16px); }
+.photo-fallback-dismiss:hover { border-color: rgb(255 255 255 / 50%); }
 .camera-overlay { position: fixed; inset: 0; z-index: 40; background: #05080a; }
 .camera-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .camera-note { position: absolute; top: max(1rem, env(safe-area-inset-top)); left: 50%; width: max-content; max-width: calc(100% - 2rem); margin: 0; padding: 0.55rem 0.9rem; border: 1px solid rgb(255 255 255 / 16%); border-radius: 999px; background: var(--stage-veil); color: var(--foreground); font-size: 0.78rem; text-align: center; backdrop-filter: blur(16px); transform: translateX(-50%); }
