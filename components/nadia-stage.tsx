@@ -5,11 +5,10 @@ import { ArrowUp, Captions, Check, Copy, Mic, MicOff, Volume2 } from 'lucide-rea
 import { LogLevel, SimliClient } from 'simli-client'
 import { signIn, signOut, useSession } from 'next-auth/react'
 import { SettingsPanel } from './settings-panel'
-import { ProofPanel } from './proof-panel'
 
 type Status = 'Connecting' | 'Ready' | 'Offline'
 type Message = { role: 'user' | 'assistant'; content: string }
-type ReplyChoice = { label: string; message?: string; url?: string; action?: 'signin' }
+type ReplyChoice = { label: string; message?: string; url?: string; action?: 'signin' | 'mcp-proof' | 'x402-proof' }
 type MemoryProposalState = { text: string; state: 'pending' | 'saving' | 'saved' | 'error' }
 
 type SettingProposal = {
@@ -25,13 +24,59 @@ type SettingProposal = {
 }
 type SettingProposalState = { setting: SettingProposal; state: 'pending' | 'saving' | 'saved' | 'error'; errorText?: string }
 
-type Suggestion = { label: string; message: string }
+type Suggestion = { label: string; message: string; action?: 'mcp-proof' | 'x402-proof' }
 
 const baseSuggestions: Suggestion[] = [
-  { label: 'Set me up', message: 'Set me up' },
+  { label: 'Run a live MCP tool call', message: 'Run a live MCP tool call', action: 'mcp-proof' },
+  { label: 'Inspect the paid API (x402)', message: 'Inspect the paid API (x402)', action: 'x402-proof' },
+  { label: 'Get started', message: 'Get started' },
 ]
 
-const initialGreeting = "Hi, I'm Nadia. Ask me anything — or tap a choice below."
+const initialGreeting = "Hi, I'm Nadia. I can prove two things right now — a live tool call on an outside server, and a paid API call that already settled — so choose one below, or tap Get started."
+
+// ---------------------------------------------------------------------------
+// Conversational proofs (Dec 14): instead of a static panel covering her
+// face, Nadia offers two live proofs as opening choices and runs them in
+// the conversation itself. Everything shown comes from /api/proof at tap
+// time — a real DeepWiki tool call, the Bazaar endpoint's live 402
+// challenge, and the settled sale read from the relay ledger.
+// ---------------------------------------------------------------------------
+interface McpProofData {
+  server?: { name?: string; url?: string }
+  tool?: string
+  result?: string
+}
+
+interface X402ChallengeData {
+  status: number
+  serviceName: string
+  priceUsdc: string
+  network: string
+  payTo: string
+  assetName: string
+}
+
+interface SaleReceiptData {
+  receiptId: string
+  amountUsdc: number
+  txHash: string
+  settledAt: string
+  url: string
+  basescanUrl: string
+}
+
+async function fetchProofAction<T>(action: string): Promise<T> {
+  const res = await fetch('/api/proof', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action }),
+  })
+  const json = (await res.json().catch(() => null)) as (T & { ok?: boolean; error?: string }) | null
+  if (!res.ok || !json || !json.ok) {
+    throw new Error(typeof json?.error === 'string' && json.error ? json.error : 'The proof did not come back.')
+  }
+  return json
+}
 
 function CaptionText({ text }: { text: string }) {
   const pieces = text.split(/(\[[^\]]+\]\(https:\/\/[^\s)]+\))/g)
@@ -134,6 +179,7 @@ export function NadiaStage() {
   const statusRef = useRef<Status>('Connecting')
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([])
   const greetingSentRef = useRef(false)
+  const proofRunningRef = useRef(false)
   const videoReadyRef = useRef(false)
   const tierNoticeShownRef = useRef(false)
   // Speech pump: replies stream in and are spoken sentence by sentence.
@@ -153,6 +199,7 @@ export function NadiaStage() {
   const [caption, setCaption] = useState('')
   const [isListening, setIsListening] = useState(false)
   const [isThinking, setIsThinking] = useState(false)
+  const [proofRunning, setProofRunning] = useState(false)
   const [isSpeaking, setIsSpeaking] = useState(false)
   const [bars, setBars] = useState<number[]>(Array(9).fill(0.18))
   const [input, setInput] = useState('')
@@ -434,9 +481,78 @@ export function NadiaStage() {
     for (const sentence of sentences) enqueueSentence(gen, sentence)
   }, [enqueueSentence])
 
+
+  // Run one of the two opening proofs in the conversation. The tap lands
+  // as the visitor's message, Nadia answers with a natural pending line,
+  // and the live result replaces it as her reply — followed by the next
+  // step as choices: the other proof, or getting started.
+  const runProof = useCallback(async (kind: 'mcp' | 'x402') => {
+    if (proofRunningRef.current) return
+    proofRunningRef.current = true
+    setProofRunning(true)
+    stopSpeech()
+    setError('')
+    setMemoryProposal(null)
+    setSettingProposal(null)
+    setReplyChoices([])
+    const label = kind === 'mcp' ? 'Run a live MCP tool call' : 'Inspect the paid API (x402)'
+    const pending = kind === 'mcp'
+      ? 'One moment — I’m calling DeepWiki now, a public MCP server I don’t run.'
+      : 'One moment — I’m asking my Bazaar endpoint for its live payment terms.'
+    setMessages((current) => [...current, { role: 'user', content: label }])
+    setCaption(pending)
+    setIsThinking(true)
+    speakText(pending)
+    const otherChoice: ReplyChoice = kind === 'mcp'
+      ? { label: 'Inspect the paid API (x402)', action: 'x402-proof' }
+      : { label: 'Run a live MCP tool call', action: 'mcp-proof' }
+    try {
+      let final = ''
+      if (kind === 'mcp') {
+        const data = await fetchProofAction<McpProofData & { result?: string }>('mcp')
+        const result = typeof data.result === 'string' ? data.result.trim() : ''
+        if (!result) throw new Error('The tool call did not come back.')
+        final = `Done — DeepWiki answered live: ${result} That is a real tool call on a public MCP server I don’t run, made just now at your tap.`
+      } else {
+        const [challengeData, receiptData] = await Promise.all([
+          fetchProofAction<{ challenge?: X402ChallengeData }>('challenge'),
+          fetchProofAction<{ receipt?: SaleReceiptData }>('receipt'),
+        ])
+        const challenge = challengeData.challenge
+        const receipt = receiptData.receipt
+        if (!challenge || !receipt) throw new Error('The inspection did not come back.')
+        final = `Here is the live answer: my Bazaar endpoint replied HTTP ${challenge.status} Payment Required — ${challenge.priceUsdc} ${challenge.assetName} on Base (${challenge.network}), payable to ${challenge.payTo}. One real sale has already settled under receipt ${receipt.receiptId}: [verify the settlement on BaseScan](${receipt.basescanUrl}). That proves the terms are real and the settlement is machine-to-machine, in USDC on Base.`
+      }
+      setMessages((current) => [...current, { role: 'assistant', content: final }])
+      setCaption(final)
+      setReplyChoices([otherChoice, { label: 'Get started', message: 'Get started' }])
+      stopSpeech()
+      if (kind === 'mcp') {
+        speakText(final)
+      } else {
+        // Her voice points at the screen instead of spelling out the
+        // address, the receipt id, or the link — the caption carries them.
+        enqueueSentence(speechGenRef.current, 'Here is the live answer — the payment terms and the settled receipt link are on screen.')
+      }
+    } catch {
+      const failure = kind === 'mcp'
+        ? 'That live tool call didn’t come back just now. We can try the other proof, or get started.'
+        : 'I couldn’t fetch the live payment terms just now. We can try the other proof, or get started.'
+      setMessages((current) => [...current, { role: 'assistant', content: failure }])
+      setCaption(failure)
+      setReplyChoices([otherChoice, { label: 'Get started', message: 'Get started' }])
+      stopSpeech()
+      speakText(failure)
+    } finally {
+      proofRunningRef.current = false
+      setProofRunning(false)
+      setIsThinking(false)
+    }
+  }, [enqueueSentence, speakText, stopSpeech])
+
   const sendMessage = useCallback(async (text: string) => {
     const trimmed = text.trim().slice(0, 2000)
-    if (!trimmed || isThinking) return
+    if (!trimmed || isThinking || proofRunningRef.current) return
     // A new message silences whatever the last reply still had queued.
     stopSpeech()
     const gen = speechGenRef.current
@@ -864,7 +980,6 @@ export function NadiaStage() {
             )}
           </div>
         )}
-        <ProofPanel />
         <div className="conversation-controls">
           {captionsOn && visibleCaption && <div className="caption-box" aria-live="polite" aria-atomic="true"><CaptionText text={visibleCaption} /></div>}
           {snippet && (
@@ -879,11 +994,13 @@ export function NadiaStage() {
             <div className="suggestions" aria-label="Suggested questions">
               {replyChoices.map((choice) => choice.action === 'signin'
                 ? <button key={choice.label} type="button" className="suggestion-chip" onClick={() => void signIn('google')}>{choice.label}</button>
-                : choice.url
-                  ? <a key={choice.label} className="suggestion-chip suggestion-chip-link" href={choice.url} target="_blank" rel="noreferrer">{choice.label}</a>
-                  : <button key={choice.label} type="button" className="suggestion-chip" disabled={isThinking} onClick={() => void sendMessage(choice.message ?? choice.label)}>{choice.label}</button>)}
+                : choice.action === 'mcp-proof' || choice.action === 'x402-proof'
+                  ? <button key={choice.label} type="button" className="suggestion-chip" disabled={isThinking || proofRunning} onClick={() => void runProof(choice.action === 'mcp-proof' ? 'mcp' : 'x402')}>{choice.label}</button>
+                  : choice.url
+                    ? <a key={choice.label} className="suggestion-chip suggestion-chip-link" href={choice.url} target="_blank" rel="noreferrer">{choice.label}</a>
+                    : <button key={choice.label} type="button" className="suggestion-chip" disabled={isThinking || proofRunning} onClick={() => void sendMessage(choice.message ?? choice.label)}>{choice.label}</button>)}
               {derivedLinks.map((link) => <a key={link.url} className="suggestion-chip suggestion-chip-link" href={link.url} target="_blank" rel="noreferrer">{link.label}</a>)}
-              {showStaticSuggestions && orderedSuggestions.map((suggestion) => <button key={suggestion.label} type="button" className="suggestion-chip" disabled={isThinking} onClick={() => void sendMessage(suggestion.message)}>{suggestion.label}</button>)}
+              {showStaticSuggestions && orderedSuggestions.map((suggestion) => <button key={suggestion.label} type="button" className="suggestion-chip" disabled={isThinking || proofRunning} onClick={() => suggestion.action ? void runProof(suggestion.action === 'mcp-proof' ? 'mcp' : 'x402') : void sendMessage(suggestion.message)}>{suggestion.label}</button>)}
             </div>
           )}
           <div className="voice-controls">

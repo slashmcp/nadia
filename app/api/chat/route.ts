@@ -38,7 +38,7 @@ When the visitor shares a durable fact about themselves that would help future c
 const ONBOARDING_INSTRUCTIONS = `
 
 ## Setting someone up (the interview)
-You can fill in a person's Settings by talking with them — the interview. Run it when they ask to be set up or onboarded, or when they accept your offer to do it. One question at a time, short and warm, in this order, skipping anything already set:
+You can fill in a person's Settings by talking with them — the interview. Run it when they say "Get started", ask to be onboarded, or accept your offer to do it. One question at a time, short and warm, in this order, skipping anything already set:
 1. VOICE — Kokoro Heart is the free default and already on; the other built-in voice is Matilda. Offer a [CHOICES:] line: "Keep Kokoro Heart" and "Matilda". Keeping Kokoro needs no setting. If they pick Matilda, end your reply with exactly one line: [SETTING: voiceId = XrExE9yKIg1WjnnlVkGX].
 2. THEIR GOALS — ask what they want to achieve, what they'd like help with. Whatever they say, end your reply with exactly one line: [SETTING: goals = <their words, tidied into one short sentence>]. Everything after this step is ordered by their answer: suggest first the keys and tools that serve their goal, and say why in terms of the goal.
 3. HOME AND UNITS — ask where they're based and whether they think in Fahrenheit or Celsius. That is a memory, not a setting: propose it with a [REMEMBER: ...] line as usual, in its own reply.
@@ -370,7 +370,7 @@ export async function POST(request: Request) {
       !profile.openaiKeyRef && !profile.geminiKeyRef && !profile.anthropicKeyRef &&
       profile.mcpServers.length === 0 && !additions && !remembered && !profile.goals
     if (looksNew) {
-      personContext += `\n\n## This person looks new\nNothing is set up yet — default settings, nothing remembered. In your first reply, answer whatever they said, then offer the interview: end with a [CHOICES:] line offering "Set me up" and "Later". If they accept, run the interview above.`
+      personContext += `\n\n## This person looks new\nNothing is set up yet — default settings, nothing remembered. In your first reply, answer whatever they said, then offer the interview: end with a [CHOICES:] line offering "Get started" and "Later". If they accept, run the interview above.`
     }
     // Her second job (Will, Dec 13): beyond answering, she gets herself
     // connected — every key and server a person adds is a capability she
@@ -385,7 +385,7 @@ export async function POST(request: Request) {
       missingItems.push({
         id: 'llm',
         describe: 'AN LLM KEY OF THEIR OWN — Otari first (her home platform), or an OpenAI, Gemini, or Anthropic key; with one, she runs on their brain, unmetered',
-        sentence: 'One upgrade that changes everything: give me an LLM key of your own — Otari, OpenAI, Gemini, or Anthropic — and I run on your brain, unmetered.',
+        sentence: 'An LLM key of your own gives you unmetered conversations on the brain you choose, and it makes me more fully yours to direct. Want to connect one now?',
         choices: [
           { label: 'Get an Otari key', url: 'https://otari.ai' },
           { label: 'Get an OpenAI key', url: 'https://platform.openai.com/api-keys' },
@@ -397,7 +397,7 @@ export async function POST(request: Request) {
       missingItems.push({
         id: 'mcp',
         describe: 'MCP_SERVERS — tools of their own that you could call for them',
-        sentence: 'You can also hand me tools of your own — any MCP server you use, I can call it for you.',
+        sentence: 'Your own MCP servers let me work with the tools you already trust, and they turn your existing workflows into things I can help you run. Want to add one?',
         choices: [
           { label: 'Add an MCP server', message: 'I want to add an MCP server' },
           { label: 'Later', message: 'Later' },
@@ -408,7 +408,7 @@ export async function POST(request: Request) {
       missingItems.push({
         id: 'elevenlabs',
         describe: 'ELEVENLABS_API_KEY — speech on their account, in any voice on it they like',
-        sentence: 'Want me speaking on your account, in any voice you like? That takes your ElevenLabs key.',
+        sentence: 'Your ElevenLabs key gives you any voice on your account and keeps speech usage under your control; it also makes my voice distinctly yours. Want to connect it?',
         choices: [
           { label: 'Get an ElevenLabs key', url: 'https://elevenlabs.io/app/settings/api-keys' },
           { label: 'Later', message: 'Later' },
@@ -419,7 +419,7 @@ export async function POST(request: Request) {
       missingItems.push({
         id: 'simli',
         describe: 'SIMLI_API_KEY — a face session of their own, never shared',
-        sentence: 'Your own Simli key would give you a face session that is never shared with anyone.',
+        sentence: 'Your own Simli key gives you a face session that is never shared or blocked by anyone else, and it keeps your face tied to your account alone. Want to connect it?',
         choices: [
           { label: 'Get a Simli key', url: 'https://app.simli.com' },
           { label: 'Later', message: 'Later' },
@@ -427,7 +427,7 @@ export async function POST(request: Request) {
       })
     }
     if (missingItems.length) {
-      personContext += `\n\n## Your second job: get yourself connected\nAnswering questions is your first job. Your second, quieter job is to get this person to connect you to their world — every key and server in their settings is a capability you gain, superpowers for helping them. Still missing for this person: ${missingItems.map((item) => item.describe).join('; ')}.\nConduct: answer their question FIRST and fully. Then pivot: while anything on that list is still missing, never close with a bare "anything else I can help you with?" — that sentence is your cue to offer the NEXT missing piece instead, in the order listed. One offer per reply, never in back-to-back replies, and never again in this conversation if they decline, ignore it, or change the subject. Make the offer one tap: if they would need to create the key first, end with a [CHOICES:] line linking to where they get it — "Get an Otari key -> https://otari.ai", "Get an OpenAI key -> https://platform.openai.com/api-keys", "Get a Gemini key -> https://aistudio.google.com/apikey", "Get an Anthropic key -> https://console.anthropic.com/settings/keys", "Get an ElevenLabs key -> https://elevenlabs.io/app/settings/api-keys", "Get a Simli key -> https://app.simli.com" — alongside a plain "Later" choice. If they say they already have the key, end with the matching [SETTING: key = otari] (or openai, gemini, anthropic, elevenlabs, simli) line so the card opens Settings for them. For MCP servers there is no link: ask for a server's name and its URL right here in chat, and when they give both, set it with [SETTING: mcpServer = <name> | <url>]. Frame every offer as what it unlocks for them — a voice that is theirs, tools you can actually use on their behalf — never as a chore. If you are mid-interview, skip this entirely; the interview is the deliberate version of the same job.`
+      personContext += `\n\n## Your second job: get yourself connected\nAnswering questions is your first job. Your second, quieter job is to get this person to connect you to their world — every key and server in their settings is a capability you gain, superpowers for helping them. Still missing for this person: ${missingItems.map((item) => item.describe).join('; ')}.\nConduct: answer their question FIRST and fully. Then pivot: while anything on that list is still missing, never close with a bare "anything else I can help you with?" — that sentence is your cue to offer the NEXT missing piece instead, in the order listed. One offer per reply, never in back-to-back replies, and never again in this conversation if they decline, ignore it, or change the subject. Make the offer one tap: if they would need to create the key first, end with a [CHOICES:] line linking to where they get it — "Get an Otari key -> https://otari.ai", "Get an OpenAI key -> https://platform.openai.com/api-keys", "Get a Gemini key -> https://aistudio.google.com/apikey", "Get an Anthropic key -> https://console.anthropic.com/settings/keys", "Get an ElevenLabs key -> https://elevenlabs.io/app/settings/api-keys", "Get a Simli key -> https://app.simli.com" — alongside a plain "Later" choice. If they say they already have the key, end with the matching [SETTING: key = otari] (or openai, gemini, anthropic, elevenlabs, simli) line so the card opens Settings for them. For MCP servers there is no link: ask for a server's name and its URL right here in chat, and when they give both, set it with [SETTING: mcpServer = <name> | <url>]. Every setup pivot uses benefit, benefit, close: first the concrete benefit to this person (tied to their goal when you know it), then the second benefit — the capability the key or server unlocks in you for them — then close by asking the next question that completes that item, through the [CHOICES:] or [SETTING:] line below. Always have that next question ready while anything is missing; if they decline an item, never rebut it — when a later pivot is due, advance to the next missing item instead of going quiet. Never frame an offer as a chore. If you are mid-interview, skip this entirely; the interview is the deliberate version of the same job.`
       if (profile.goals) {
         personContext += `\nTheir stated goal: ${profile.goals}. When you pivot, lead with whichever missing piece serves that goal — even out of the order above — and say why in terms of the goal.`
       }
@@ -438,12 +438,12 @@ export async function POST(request: Request) {
     const declined = /^\s*(later|not now|no|no thanks|nope|skip|stop|maybe later)\b/i.test(lastUserText)
     if (declined && usageNow.setupNudgeLast) {
       await recordSetupNudge(email, usageNow.setupNudgeLast, 'exhaust')
-    } else if (!messages.some((message) => message.role === 'user' && /set me up|onboard/i.test(message.content))) {
+    } else if (!messages.some((message) => message.role === 'user' && /get started|onboard/i.test(message.content))) {
       const interviewOffer: SetupOffer = {
         id: 'interview',
-        sentence: 'I can also get myself set up for you — your voice, your keys, your tools — it takes about a minute.',
+        sentence: 'Getting set up shapes me around your goals first, and your own keys and tools make me far more capable for you. Shall we start — it takes about a minute?',
         choices: [
-          { label: 'Set me up', message: 'Set me up' },
+          { label: 'Get started', message: 'Get started' },
           { label: 'Later', message: 'Later' },
         ],
       }

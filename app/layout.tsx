@@ -5,7 +5,7 @@ import './globals.css'
 
 export const metadata: Metadata = {
   title: 'Nadia — the MCP assistant you can call',
-  description: 'Meet Nadia, a personal agent with a face and a voice. Say "Set me up" and she gets you set up — bring your own API keys, connect your own MCP tools, and put her to work.',
+  description: 'Meet Nadia, a personal agent with a face and a voice. Say "Get started" and she helps you connect your own API keys and MCP tools, then puts them to work.',
   applicationName: 'Glazyr',
   icons: {
     icon: '/icon.svg',

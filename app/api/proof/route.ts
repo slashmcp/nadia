@@ -5,11 +5,12 @@ import { relayConfig } from '@/lib/bazaar/config'
 export const runtime = 'nodejs'
 export const maxDuration = 60
 
-// The proof panel's server half. Everything returned here is fetched
-// live at request time: a real tool call against a public external MCP
-// server, and the Bazaar sale record read back from the relay ledger —
-// the same data path the /bazaar storefront renders. The only constants
-// are which public demo to run and which settled sale to look up.
+// The conversational proofs' server half. Everything returned here is
+// fetched live at request time: a real tool call against a public
+// external MCP server, the Bazaar endpoint's live 402 challenge, and
+// the Bazaar sale record read back from the relay ledger — the same
+// data path the /bazaar storefront renders. The only constants are
+// which public demo to run and which settled sale to look up.
 
 // DeepWiki is built into Nadia's chat tool loop with this exact config
 // (see app/api/chat/route.ts) — public, no key, so the proof runs for
@@ -51,6 +52,47 @@ async function runMcpProof() {
   }
 }
 
+interface BazaarChallenge {
+  status: number
+  serviceName: string
+  priceUsdc: string
+  network: string
+  payTo: string
+  assetName: string
+}
+
+/**
+ * The unpaid ask, made server-side: POST to Nadia's own Bazaar read
+ * endpoint with no payment header and capture the 402 challenge it
+ * answers with. The terms come from that live response — never from
+ * constants here — so what Nadia quotes in chat is what the endpoint
+ * is actually demanding right now.
+ */
+async function loadX402Challenge(request: Request): Promise<BazaarChallenge> {
+  const res = await fetch(new URL('/api/bazaar/read', request.url), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url: 'https://books.toscrape.com', question: 'What is the page title?' }),
+    cache: 'no-store',
+  })
+  const json = (await res.json().catch(() => null)) as {
+    resource?: { serviceName?: string }
+    accepts?: Array<{ amount?: string; network?: string; payTo?: string; extra?: { name?: string } }>
+  } | null
+  const accept = json?.accepts?.[0]
+  if (res.status !== 402 || !accept?.amount || !accept.network || !accept.payTo) {
+    throw new Error(`Expected a 402 challenge and got HTTP ${res.status}.`)
+  }
+  return {
+    status: res.status,
+    serviceName: json?.resource?.serviceName ?? 'Bazaar read',
+    priceUsdc: (Number(accept.amount) / 1_000_000).toFixed(3),
+    network: accept.network,
+    payTo: accept.payTo,
+    assetName: accept.extra?.name ?? 'USDC',
+  }
+}
+
 async function loadShowcaseReceipt(): Promise<Receipt | null> {
   const cfg = relayConfig()
   if (!cfg) return null
@@ -73,6 +115,10 @@ export async function POST(request: Request) {
     if (action === 'mcp') {
       const proof = await runMcpProof()
       return NextResponse.json({ ok: true, ...proof })
+    }
+    if (action === 'challenge') {
+      const challenge = await loadX402Challenge(request)
+      return NextResponse.json({ ok: true, challenge })
     }
     if (action === 'receipt') {
       const receipt = await loadShowcaseReceipt()
