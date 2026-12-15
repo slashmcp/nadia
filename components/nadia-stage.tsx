@@ -1248,8 +1248,10 @@ export function NadiaStage() {
           )}
           <input ref={photoInputRef} type="file" accept="image/*" capture="environment" className="sr-only" tabIndex={-1} aria-hidden="true" onChange={(event) => void onPhotoFilePicked(event)} />
           <div className="voice-controls">
-            <div className="voice-bars" role="img" aria-label="Microphone level — lights up only while your microphone hears you">
-              {bars.map((level, index) => <span key={index} style={{ '--bar-level': level, '--bar-index': index } as React.CSSProperties} />)}
+            <div className="voice-side voice-side-left">
+              <div className="voice-bars" role="img" aria-label="Microphone level — lights up only while your microphone hears you">
+                {bars.map((level, index) => <span key={index} style={{ '--bar-level': level, '--bar-index': index } as React.CSSProperties} />)}
+              </div>
             </div>
             <button
               type="button"
@@ -1269,18 +1271,20 @@ export function NadiaStage() {
             >
               {isListening ? <MicOff aria-hidden="true" /> : <Mic aria-hidden="true" />}
             </button>
-            <button
-              type="button"
-              className="camera-button"
-              aria-label="Show Nadia a photo"
-              title="Show Nadia"
-              disabled={isThinking || seeing || cameraOpen}
-              onClick={() => void openCamera()}
-            >
-              <Camera aria-hidden="true" />
-            </button>
+            <div className="voice-side voice-side-right">
+              <span className="speaking-slot" aria-hidden="true">{isSpeaking && <Volume2 className="speaking-icon" />}</span>
+              <button
+                type="button"
+                className="camera-button"
+                aria-label="Show Nadia a photo"
+                title="Show Nadia"
+                disabled={isThinking || seeing || cameraOpen}
+                onClick={() => void openCamera()}
+              >
+                <Camera aria-hidden="true" />
+              </button>
+            </div>
             <span className="voice-hint" aria-live="polite">{seeing ? 'Looking…' : isListening ? 'Listening' : isThinking ? 'Thinking' : isSpeaking ? 'Speaking' : 'Hold to talk'}</span>
-            {isSpeaking && <Volume2 className="speaking-icon" aria-hidden="true" />}
           </div>
           <form className="text-composer" onSubmit={submitText}>
             <label className="sr-only" htmlFor="nadia-question">Ask Nadia anything</label>

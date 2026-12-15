@@ -204,13 +204,17 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
 .suggestion-chip svg { width: 0.85rem; height: 0.85rem; margin-right: 0.32rem; }
 .suggestion-chip:hover:not(:disabled) { border-color: rgb(255 255 255 / 44%); background: rgb(13 16 17 / 78%); transform: translateY(-1px); }
 .suggestion-chip:disabled { cursor: wait; opacity: 0.62; }
-.voice-controls { position: relative; display: flex; align-items: center; justify-content: center; min-height: 5rem; }
+.voice-controls { position: relative; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; width: 100%; min-height: 5rem; }
+.voice-side { display: flex; align-items: center; gap: 1rem; }
+.voice-side-left { justify-content: flex-end; padding-right: 1.1rem; }
+.voice-side-right { justify-content: flex-start; padding-left: 1.1rem; }
+.speaking-slot { display: grid; width: 1rem; height: 1rem; flex: none; place-items: center; }
 .mic-button { display: grid; width: 4rem; height: 4rem; place-items: center; border: 1px solid rgb(255 255 255 / 29%); border-radius: 50%; background: rgb(16 20 21 / 72%); color: var(--foreground); cursor: pointer; touch-action: none; backdrop-filter: blur(18px); transition: background 150ms ease, border-color 150ms ease, transform 150ms ease, box-shadow 150ms ease; }
 .mic-button svg { width: 1.35rem; height: 1.35rem; }
 .mic-button:hover:not(:disabled) { border-color: rgb(255 255 255 / 54%); transform: scale(1.035); }
 .mic-button:disabled { cursor: wait; opacity: 0.7; }
 .mic-button.mic-listening { border-color: var(--primary); background: var(--primary); color: var(--primary-foreground); box-shadow: 0 0 0 7px rgb(72 213 162 / 16%), 0 0 34px rgb(72 213 162 / 24%); transform: scale(1.06); }
-.voice-bars { position: absolute; right: calc(50% + 2.75rem); display: flex; height: 2.4rem; align-items: center; gap: 3px; }
+.voice-bars { display: flex; height: 2.4rem; align-items: center; gap: 3px; }
 .voice-bars span { display: block; width: 3px; height: calc(5px + var(--bar-level) * 22px); border-radius: 999px; background: var(--primary); transform-origin: center; transition: height 90ms linear; }
 .code-snippet { position: relative; width: 100%; border: 1px solid rgb(255 255 255 / 18%); border-radius: 0.9rem; background: rgb(8 10 11 / 84%); backdrop-filter: blur(16px); pointer-events: auto; }
 .code-snippet-body { margin: 0; padding: 0.75rem 5.2rem 0.75rem 0.9rem; overflow-x: auto; font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.8rem; line-height: 1.5; color: #b8f4dc; white-space: pre; scrollbar-width: thin; }
@@ -218,7 +222,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
 .code-snippet-copy:hover { border-color: rgb(255 255 255 / 44%); background: rgb(13 16 17 / 92%); }
 .code-snippet-copy svg { width: 0.8rem; height: 0.8rem; margin-right: 0.3rem; }
 .voice-hint { position: absolute; top: calc(100% - 0.4rem); left: 50%; color: rgb(245 247 246 / 80%); font-size: 0.7rem; transform: translateX(-50%); white-space: nowrap; }
-.speaking-icon { position: absolute; left: calc(50% + 2.8rem); width: 1rem; height: 1rem; color: var(--primary); }
+.speaking-icon { width: 1rem; height: 1rem; color: var(--primary); }
 .text-composer { display: flex; width: min(100%, 34rem); min-height: 3.25rem; align-items: center; gap: 0.5rem; padding: 0.35rem 0.4rem 0.35rem 1rem; border: 1px solid rgb(255 255 255 / 19%); border-radius: 999px; background: rgb(10 13 14 / 76%); backdrop-filter: blur(20px); }
 .text-composer input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--foreground); font-size: 0.9rem; }
 .text-composer input::placeholder { color: rgb(245 247 246 / 62%); }
@@ -231,9 +235,9 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
    clear of the face; the viewfinder is a transient full-screen layer
    that exists only while the visitor aims — one shutter tap takes
    one frame and the layer is gone. */
-.camera-button { position: absolute; top: 50%; left: calc(50% + 4.9rem); display: grid; width: 2.6rem; height: 2.6rem; place-items: center; border: 1px solid rgb(255 255 255 / 29%); border-radius: 50%; background: rgb(16 20 21 / 72%); color: var(--foreground); cursor: pointer; backdrop-filter: blur(18px); transform: translateY(-50%); transition: background 150ms ease, border-color 150ms ease, transform 150ms ease; }
+.camera-button { display: grid; width: 2.6rem; height: 2.6rem; flex: none; place-items: center; border: 1px solid rgb(255 255 255 / 29%); border-radius: 50%; background: rgb(16 20 21 / 82%); color: var(--foreground); cursor: pointer; transition: background 150ms ease, border-color 150ms ease, transform 150ms ease; }
 .camera-button svg { width: 1.1rem; height: 1.1rem; }
-.camera-button:hover:not(:disabled) { border-color: rgb(255 255 255 / 54%); transform: translateY(-50%) scale(1.05); }
+.camera-button:hover:not(:disabled) { border-color: rgb(255 255 255 / 54%); transform: scale(1.05); }
 .camera-button:disabled { cursor: wait; opacity: 0.55; }
 .photo-fallback { display: flex; align-items: center; justify-content: center; gap: 0.6rem; margin-bottom: 0.65rem; }
 .photo-fallback-button { display: inline-flex; align-items: center; gap: 0.45rem; min-height: 2.6rem; padding: 0.55rem 1.1rem; border: 0; border-radius: 999px; background: var(--primary); color: var(--primary-foreground); font-size: 0.85rem; font-weight: 700; cursor: pointer; box-shadow: 0 10px 30px rgb(0 0 0 / 35%); }
