@@ -1,7 +1,8 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowUp, Captions, Check, Copy, Mic, MicOff, Volume2 } from 'lucide-react'
+import { ArrowUp, Camera, Captions, Check, Copy, Mic, MicOff, Volume2, X } from 'lucide-react'
+import jsQR from 'jsqr'
 import { LogLevel, SimliClient } from 'simli-client'
 import { signIn, signOut, useSession } from 'next-auth/react'
 import { SettingsPanel } from './settings-panel'
@@ -76,6 +77,52 @@ async function fetchProofAction<T>(action: string): Promise<T> {
     throw new Error(typeof json?.error === 'string' && json.error ? json.error : 'The proof did not come back.')
   }
   return json
+}
+
+// ---------------------------------------------------------------------------
+// QR / barcode decode on the visitor's own device (part of "Show
+// Nadia"). The captured frame is tried locally first — BarcodeDetector
+// where the browser ships it (Chrome on Android does), the bundled
+// jsQR decoder everywhere else — and only a decoded payload ever
+// leaves the device as text. Decoding never blocks the vision path:
+// any failure, or simply no code in the frame, returns null and the
+// snapshot proceeds as a plain photo.
+// ---------------------------------------------------------------------------
+interface DetectedBarcode { rawValue?: string; format?: string }
+interface BarcodeDetectorLike { detect: (source: HTMLCanvasElement) => Promise<DetectedBarcode[]> }
+interface BarcodeDetectorCtor {
+  new (options?: { formats?: string[] }): BarcodeDetectorLike
+  getSupportedFormats?: () => Promise<string[]>
+}
+
+const BARCODE_FORMATS = ['qr_code', 'aztec', 'data_matrix', 'pdf417', 'code_128', 'code_39', 'code_93', 'ean_13', 'ean_8', 'upc_a', 'upc_e', 'itf', 'codabar']
+
+async function decodeCodeFromCanvas(canvas: HTMLCanvasElement): Promise<{ format: string; value: string } | null> {
+  try {
+    const ctor = (window as unknown as { BarcodeDetector?: BarcodeDetectorCtor }).BarcodeDetector
+    if (ctor) {
+      let formats = BARCODE_FORMATS
+      try {
+        const supported = await ctor.getSupportedFormats?.()
+        if (Array.isArray(supported) && supported.length) {
+          const wanted = BARCODE_FORMATS.filter((format) => supported.includes(format))
+          if (wanted.length) formats = wanted
+        }
+      } catch { /* keep the full wish list */ }
+      const detector = new ctor({ formats })
+      const codes = await detector.detect(canvas)
+      const first = codes?.find((code) => typeof code.rawValue === 'string' && code.rawValue)
+      if (first?.rawValue) return { format: typeof first.format === 'string' && first.format ? first.format : 'qr_code', value: first.rawValue }
+    }
+  } catch { /* native decode unavailable or failed — try the bundled one */ }
+  try {
+    const context = canvas.getContext('2d')
+    if (!context) return null
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height)
+    const code = jsQR(pixels.data, pixels.width, pixels.height)
+    if (code?.data) return { format: 'qr_code', value: code.data }
+  } catch { /* no readable code in the frame */ }
+  return null
 }
 
 function CaptionText({ text }: { text: string }) {
@@ -174,6 +221,8 @@ export function NadiaStage() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
   const streamRef = useRef<MediaStream | null>(null)
+  const cameraVideoRef = useRef<HTMLVideoElement>(null)
+  const cameraStreamRef = useRef<MediaStream | null>(null)
   const audioContextRef = useRef<AudioContext | null>(null)
   const playingSourceRef = useRef<AudioBufferSourceNode | null>(null)
   const statusRef = useRef<Status>('Connecting')
@@ -198,6 +247,8 @@ export function NadiaStage() {
   const [captionsOn, setCaptionsOn] = useState(true)
   const [caption, setCaption] = useState('')
   const [isListening, setIsListening] = useState(false)
+  const [cameraOpen, setCameraOpen] = useState(false)
+  const [seeing, setSeeing] = useState(false)
   const [isThinking, setIsThinking] = useState(false)
   const [proofRunning, setProofRunning] = useState(false)
   const [isSpeaking, setIsSpeaking] = useState(false)
@@ -322,6 +373,8 @@ export function NadiaStage() {
       void simliRef.current?.stop().catch(() => undefined)
       simliRef.current = null
       streamRef.current?.getTracks().forEach((track) => track.stop())
+      cameraStreamRef.current?.getTracks().forEach((track) => track.stop())
+      cameraStreamRef.current = null
       playingSourceRef.current?.stop()
       void audioContextRef.current?.close()
     }
@@ -870,6 +923,109 @@ export function NadiaStage() {
     if (mediaRecorderRef.current?.state === 'recording') mediaRecorderRef.current.stop()
   }, [])
 
+  // ------------------------------------------------------------------
+  // "Show Nadia": one deliberate snapshot. The camera opens only on
+  // the visitor's tap; the viewfinder is local and transient (nothing
+  // is captured, sent, or stored while aiming); the shutter takes
+  // exactly one frame, then every camera track stops. The frame is
+  // tried for a QR/barcode decode on this device, sent to /api/see
+  // for a text description, and the description — plus any decoded
+  // payload, verbatim — becomes the chat turn. The photo itself never
+  // leaves this flow and is stored nowhere.
+  // ------------------------------------------------------------------
+  const stopCamera = useCallback(() => {
+    cameraStreamRef.current?.getTracks().forEach((track) => track.stop())
+    cameraStreamRef.current = null
+    if (cameraVideoRef.current) cameraVideoRef.current.srcObject = null
+    setCameraOpen(false)
+  }, [])
+
+  const openCamera = useCallback(async () => {
+    if (cameraOpen || isThinking || proofRunningRef.current) return
+    setError('')
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera unavailable')
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false })
+      cameraStreamRef.current = stream
+      setCameraOpen(true)
+    } catch {
+      // Permission denied (or no camera): one plain sentence in the
+      // conversation, in her voice — no dead button, no error codes.
+      const sentence = 'I can’t open your camera — it needs permission in your browser’s site settings, or you can just tell me what you’re looking at.'
+      setMessages((current) => [...current, { role: 'assistant', content: sentence }])
+      setCaption(sentence)
+      speakText(sentence)
+    }
+  }, [cameraOpen, isThinking, speakText])
+
+  // Attach the stream once the viewfinder is mounted; Escape closes
+  // it without a capture.
+  useEffect(() => {
+    if (!cameraOpen) return
+    const video = cameraVideoRef.current
+    if (video && cameraStreamRef.current) {
+      video.srcObject = cameraStreamRef.current
+      void video.play().catch(() => undefined)
+    }
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') stopCamera() }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [cameraOpen, stopCamera])
+
+  const captureSnapshot = useCallback(async () => {
+    const video = cameraVideoRef.current
+    if (!video || !video.videoWidth || !video.videoHeight || seeing) return
+    const question = input.trim()
+    // Capture near viewfinder size (capped) — big enough for the
+    // local decoder — then downscale again for the trip to /api/see.
+    const captureCanvas = document.createElement('canvas')
+    const captureScale = Math.min(1, 1600 / Math.max(video.videoWidth, video.videoHeight))
+    captureCanvas.width = Math.round(video.videoWidth * captureScale)
+    captureCanvas.height = Math.round(video.videoHeight * captureScale)
+    const captureContext = captureCanvas.getContext('2d')
+    if (!captureContext) { stopCamera(); return }
+    captureContext.drawImage(video, 0, 0, captureCanvas.width, captureCanvas.height)
+    stopCamera()
+    setSeeing(true)
+    setError('')
+    try {
+      const qr = await decodeCodeFromCanvas(captureCanvas)
+      const sendCanvas = document.createElement('canvas')
+      const sendScale = Math.min(1, 1280 / Math.max(captureCanvas.width, captureCanvas.height))
+      sendCanvas.width = Math.round(captureCanvas.width * sendScale)
+      sendCanvas.height = Math.round(captureCanvas.height * sendScale)
+      const sendContext = sendCanvas.getContext('2d')
+      if (!sendContext) throw new Error('Snapshot unavailable')
+      sendContext.drawImage(captureCanvas, 0, 0, sendCanvas.width, sendCanvas.height)
+      const image = sendCanvas.toDataURL('image/jpeg', 0.85)
+      const response = await fetch('/api/see', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ image }),
+      })
+      const data = (await response.json().catch(() => null)) as { description?: unknown; error?: unknown } | null
+      if (!response.ok || !data || typeof data.description !== 'string' || !data.description.trim()) {
+        throw new Error(typeof data?.error === 'string' && data.error ? data.error : 'I couldn’t look at that photo just now — please try again.')
+      }
+      const description = data.description.trim()
+      let composed = `[Snapshot] I just showed you a photo of mine. A vision model described it for you: “${description}”`
+      if (qr) {
+        const value = qr.value.trim()
+        const shown = value.length > 900 ? `${value.slice(0, 900)}… (the code holds ${value.length} characters in all)` : value
+        composed += `\nThe photo also held a code my browser decoded on my phone. Its exact contents: ${shown}`
+        composed += /^https?:\/\/\S+$/i.test(value)
+          ? '\nPlease open that link with your browser and tell me what it actually leads to.'
+          : '\nPlease read those contents back to me exactly, word for word, and tell me what kind of code it is.'
+      }
+      if (question) composed += `\nMy question about it: ${question}`
+      await sendMessage(composed.slice(0, 2000))
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'I couldn’t look at that photo just now — please try again.')
+    } finally {
+      setSeeing(false)
+    }
+  }, [input, seeing, sendMessage, stopCamera])
+
   const submitText = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     void sendMessage(input)
@@ -1025,7 +1181,17 @@ export function NadiaStage() {
             >
               {isListening ? <MicOff aria-hidden="true" /> : <Mic aria-hidden="true" />}
             </button>
-            <span className="voice-hint" aria-live="polite">{isListening ? 'Listening' : isThinking ? 'Thinking' : isSpeaking ? 'Speaking' : 'Hold to talk'}</span>
+            <button
+              type="button"
+              className="camera-button"
+              aria-label="Show Nadia a photo"
+              title="Show Nadia"
+              disabled={isThinking || seeing || cameraOpen}
+              onClick={() => void openCamera()}
+            >
+              <Camera aria-hidden="true" />
+            </button>
+            <span className="voice-hint" aria-live="polite">{seeing ? 'Looking…' : isListening ? 'Listening' : isThinking ? 'Thinking' : isSpeaking ? 'Speaking' : 'Hold to talk'}</span>
             {isSpeaking && <Volume2 className="speaking-icon" aria-hidden="true" />}
           </div>
           <form className="text-composer" onSubmit={submitText}>
@@ -1035,6 +1201,21 @@ export function NadiaStage() {
           </form>
         </div>
       </section>
+      {cameraOpen && (
+        <div className="camera-overlay" role="dialog" aria-modal="true" aria-label="Show Nadia a photo">
+          <video ref={cameraVideoRef} className="camera-video" autoPlay playsInline muted aria-hidden="true" />
+          <p className="camera-note">One photo, only when you tap. Nothing is recorded or stored.</p>
+          <div className="camera-actions">
+            <button type="button" className="camera-cancel" onClick={stopCamera}>
+              <X aria-hidden="true" /> Cancel
+            </button>
+            <button type="button" className="camera-shutter" onClick={() => void captureSnapshot()} aria-label="Take the photo and show Nadia">
+              <span className="camera-shutter-ring" aria-hidden="true" />
+              Show Nadia
+            </button>
+          </div>
+        </div>
+      )}
       {session?.user && <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />}
     </main>
   )

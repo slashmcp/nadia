@@ -227,6 +227,25 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
 .text-composer button:disabled { cursor: not-allowed; opacity: 0.45; }
 .text-composer button svg { width: 1.15rem; height: 1.15rem; }
 
+/* "Show Nadia" — snapshot camera. The button sits in the voice row,
+   clear of the face; the viewfinder is a transient full-screen layer
+   that exists only while the visitor aims — one shutter tap takes
+   one frame and the layer is gone. */
+.camera-button { position: absolute; top: 50%; left: calc(50% + 4.9rem); display: grid; width: 2.6rem; height: 2.6rem; place-items: center; border: 1px solid rgb(255 255 255 / 29%); border-radius: 50%; background: rgb(16 20 21 / 72%); color: var(--foreground); cursor: pointer; backdrop-filter: blur(18px); transform: translateY(-50%); transition: background 150ms ease, border-color 150ms ease, transform 150ms ease; }
+.camera-button svg { width: 1.1rem; height: 1.1rem; }
+.camera-button:hover:not(:disabled) { border-color: rgb(255 255 255 / 54%); transform: translateY(-50%) scale(1.05); }
+.camera-button:disabled { cursor: wait; opacity: 0.55; }
+.camera-overlay { position: fixed; inset: 0; z-index: 40; background: #05080a; }
+.camera-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.camera-note { position: absolute; top: max(1rem, env(safe-area-inset-top)); left: 50%; width: max-content; max-width: calc(100% - 2rem); margin: 0; padding: 0.55rem 0.9rem; border: 1px solid rgb(255 255 255 / 16%); border-radius: 999px; background: var(--stage-veil); color: var(--foreground); font-size: 0.78rem; text-align: center; backdrop-filter: blur(16px); transform: translateX(-50%); }
+.camera-actions { position: absolute; right: 0; bottom: 0; left: 0; display: flex; align-items: center; justify-content: center; gap: 1.4rem; padding: 1.2rem 1rem max(1.4rem, env(safe-area-inset-bottom)); background: linear-gradient(0deg, rgb(5 8 10 / 78%) 0%, transparent 100%); }
+.camera-cancel { display: inline-flex; align-items: center; gap: 0.35rem; min-height: 2.6rem; padding: 0.5rem 1rem; border: 1px solid rgb(255 255 255 / 30%); border-radius: 999px; background: rgb(12 16 17 / 58%); color: var(--foreground); font-size: 0.85rem; font-weight: 650; cursor: pointer; backdrop-filter: blur(16px); }
+.camera-cancel svg { width: 0.95rem; height: 0.95rem; }
+.camera-cancel:hover { border-color: rgb(255 255 255 / 50%); }
+.camera-shutter { display: inline-flex; align-items: center; gap: 0.55rem; min-height: 3.1rem; padding: 0.6rem 1.35rem; border: 0; border-radius: 999px; background: var(--primary); color: var(--primary-foreground); font-size: 0.92rem; font-weight: 700; cursor: pointer; box-shadow: 0 10px 30px rgb(0 0 0 / 35%); }
+.camera-shutter:hover { filter: brightness(1.07); }
+.camera-shutter-ring { width: 0.95rem; height: 0.95rem; border: 2px solid currentColor; border-radius: 50%; }
+
 @media (min-width: 700px) {
   .stage-header { top: max(1.5rem, env(safe-area-inset-top)); right: max(2rem, env(safe-area-inset-right)); left: max(2rem, env(safe-area-inset-left)); }
   .stage-content { padding-right: max(2rem, env(safe-area-inset-right)); padding-bottom: max(1.6rem, env(safe-area-inset-bottom)); padding-left: max(2rem, env(safe-area-inset-left)); }
