@@ -1,12 +1,27 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, Loader2, X } from 'lucide-react'
 import type { McpServerEntry, PersonProfile } from '@/lib/person'
-import { MCP_PICKS } from '@/lib/mcp-picks'
+import { MCP_PICKS, type McpPick } from '@/lib/mcp-picks'
 import { FACE_OPTIONS, VOICE_OPTIONS } from '@/lib/profile-options'
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error'
+
+/**
+ * A server row as edited in the panel: the profile entry (masked
+ * token ref only) plus, optionally, a freshly typed raw token. The
+ * raw value rides in component state only until the save lands — the
+ * profile route stores it encrypted and answers with the ref, and the
+ * panel drops its copy either way.
+ */
+type McpServerDraft = McpServerEntry & { token?: string }
+
+/** The pick (if any) whose hosted endpoint matches a URL — used to show a server's token field and guidance. */
+function pickForUrl(url: string): McpPick | undefined {
+  const normalized = url.trim()
+  return MCP_PICKS.find((pick) => pick.kind === 'remote' && pick.url === normalized)
+}
 
 interface SettingsPanelProps {
   open: boolean
@@ -44,10 +59,14 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
   const [clearOpenaiKey, setClearOpenaiKey] = useState(false)
   const [clearGeminiKey, setClearGeminiKey] = useState(false)
   const [clearAnthropicKey, setClearAnthropicKey] = useState(false)
-  const [mcpServers, setMcpServers] = useState<McpServerEntry[]>([])
+  const [mcpServers, setMcpServers] = useState<McpServerDraft[]>([])
   const [memoryMd, setMemoryMd] = useState('')
   const [mcpName, setMcpName] = useState('')
   const [mcpUrl, setMcpUrl] = useState('')
+  const [mcpTokenInput, setMcpTokenInput] = useState('')
+  const [mcpTokenEdits, setMcpTokenEdits] = useState<Record<string, string>>({})
+  const [mcpTokenClears, setMcpTokenClears] = useState<string[]>([])
+  const mcpTokenRef = useRef<HTMLInputElement>(null)
   const [customVoiceInput, setCustomVoiceInput] = useState('')
   const [saveState, setSaveState] = useState<SaveState>('idle')
   const [saveError, setSaveError] = useState('')
@@ -76,6 +95,9 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
     setMemoryMd('')
     setMcpName('')
     setMcpUrl('')
+    setMcpTokenInput('')
+    setMcpTokenEdits({})
+    setMcpTokenClears([])
     setCustomVoiceInput('')
     void (async () => {
       try {
@@ -117,13 +139,26 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
     if (!profile || saveState === 'saving') return
     setSaveState('saving')
     setSaveError('')
+    // Server rows ride with their token operations: a freshly typed
+    // token (from the add form or a row's replace field) is sent once
+    // and stored encrypted server-side; a row marked for removal
+    // sends an explicit null; untouched rows send only their masked
+    // ref, which the server treats as "keep".
+    const serverPayload = mcpServers.map((server) => {
+      const entry: Record<string, unknown> = { name: server.name, url: server.url, addedAt: server.addedAt, tokenRef: server.tokenRef }
+      const edit = mcpTokenEdits[server.url]?.trim()
+      if (server.token) entry.token = server.token
+      else if (edit) entry.token = edit
+      else if (mcpTokenClears.includes(server.url)) entry.token = null
+      return entry
+    })
     const patch: Record<string, unknown> = {
       faceId: profile.faceId,
       voiceId: profile.voiceId,
       brainPreference: profile.brainPreference,
       charterAdditions: profile.charterAdditions,
       memoryMd,
-      mcpServers,
+      mcpServers: serverPayload,
     }
     if (simliKeyInput.trim()) patch.simliKeyRef = simliKeyInput.trim()
     else if (clearSimliKey) patch.simliKeyRef = null
@@ -146,6 +181,10 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
       const data = await response.json()
       if (!response.ok || !data.profile) throw new Error(data.error || 'Could not save your settings.')
       setProfile(data.profile as PersonProfile)
+      setMcpServers((data.profile as PersonProfile).mcpServers ?? [])
+      setMcpTokenInput('')
+      setMcpTokenEdits({})
+      setMcpTokenClears([])
       if (typeof data.memoryMd === 'string') setMemoryMd(data.memoryMd)
       setSimliKeyInput('')
       setOtariKeyInput('')
@@ -164,18 +203,26 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
       setSaveState('error')
       setSaveError(reason instanceof Error ? reason.message : 'Could not save your settings.')
     }
-  }, [profile, saveState, simliKeyInput, otariKeyInput, elevenlabsKeyInput, openaiKeyInput, geminiKeyInput, anthropicKeyInput, clearSimliKey, clearOtariKey, clearElevenlabsKey, clearOpenaiKey, clearGeminiKey, clearAnthropicKey, mcpServers])
+  }, [profile, saveState, simliKeyInput, otariKeyInput, elevenlabsKeyInput, openaiKeyInput, geminiKeyInput, anthropicKeyInput, clearSimliKey, clearOtariKey, clearElevenlabsKey, clearOpenaiKey, clearGeminiKey, clearAnthropicKey, mcpServers, mcpTokenEdits, mcpTokenClears])
 
   const addMcpServer = useCallback(() => {
     const name = mcpName.trim()
     const url = mcpUrl.trim()
     if (!name || !url || mcpServers.length >= 16) return
-    if (mcpServers.some((server) => server.url === url)) { setMcpName(''); setMcpUrl(''); return }
-    setMcpServers((current) => [...current, { name, url, addedAt: new Date().toISOString() }])
+    if (mcpServers.some((server) => server.url === url)) { setMcpName(''); setMcpUrl(''); setMcpTokenInput(''); return }
+    const token = mcpTokenInput.trim()
+    setMcpServers((current) => [...current, { name, url, addedAt: new Date().toISOString(), tokenRef: null, ...(token ? { token } : {}) }])
     setMcpName('')
     setMcpUrl('')
+    setMcpTokenInput('')
     setSaveState('idle')
-  }, [mcpName, mcpUrl, mcpServers])
+  }, [mcpName, mcpUrl, mcpTokenInput, mcpServers])
+
+  // The add form's token field follows the URL: when it matches a
+  // token-based pick (typed by hand or filled by tapping the pick),
+  // the field and that pick's guidance appear.
+  const formPick = pickForUrl(mcpUrl)
+  const formTokenPick = formPick?.authToken ? formPick : undefined
 
   if (!open) return null
 
@@ -448,12 +495,53 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                   <span className="env-state">none</span>
                 ) : (
                   <ul className="env-mcp-list">
-                    {mcpServers.map((server) => (
-                      <li key={server.url} className="env-mcp-item">
-                        <span className="env-mono">{server.name} = {server.url}</span>
-                        <button className="settings-link-button" type="button" onClick={() => { setMcpServers((current) => current.filter((item) => item.url !== server.url)); setSaveState('idle') }}>Remove</button>
-                      </li>
-                    ))}
+                    {mcpServers.map((server) => {
+                      const pick = pickForUrl(server.url)
+                      const clearing = mcpTokenClears.includes(server.url)
+                      const showToken = Boolean(server.token) || Boolean(server.tokenRef) || Boolean(pick?.authToken)
+                      return (
+                        <li key={server.url} className="env-mcp-item">
+                          <span className="env-mono">{server.name} = {server.url}</span>
+                          <button className="settings-link-button" type="button" onClick={() => { setMcpServers((current) => current.filter((item) => item.url !== server.url)); setSaveState('idle') }}>Remove</button>
+                          {showToken && (
+                            <div className="env-mcp-token">
+                              <span className="env-state">
+                                {server.token
+                                  ? 'a token will be saved with this server'
+                                  : clearing
+                                    ? 'token will be removed on save'
+                                    : server.tokenRef
+                                      ? `token ${keyRefLabel(server.tokenRef)}`
+                                      : 'no token yet — this server cannot connect without one'}
+                              </span>
+                              {!server.token && (
+                                <input
+                                  className="env-input"
+                                  type="password"
+                                  autoComplete="off"
+                                  aria-label={`${server.name} token`}
+                                  placeholder={server.tokenRef ? 'paste to replace' : 'paste token'}
+                                  value={mcpTokenEdits[server.url] ?? ''}
+                                  onChange={(event) => {
+                                    setMcpTokenEdits((current) => ({ ...current, [server.url]: event.target.value }))
+                                    if (event.target.value) setMcpTokenClears((current) => current.filter((url) => url !== server.url))
+                                    setSaveState('idle')
+                                  }}
+                                />
+                              )}
+                              {server.tokenRef && !server.token && (clearing ? (
+                                <button className="settings-link-button" type="button" onClick={() => { setMcpTokenClears((current) => current.filter((url) => url !== server.url)); setSaveState('idle') }}>Keep token</button>
+                              ) : (
+                                <button className="settings-link-button" type="button" onClick={() => { setMcpTokenClears((current) => [...current, server.url]); setMcpTokenEdits((current) => ({ ...current, [server.url]: '' })); setSaveState('idle') }}>Remove token</button>
+                              ))}
+                              {pick?.authToken && !server.tokenRef && !server.token && (
+                                <p className="env-hint">{pick.tokenGuidance} <a className="settings-key-link" href={pick.tokenLink} target="_blank" rel="noreferrer">Create the token</a></p>
+                              )}
+                            </div>
+                          )}
+                        </li>
+                      )
+                    })}
                   </ul>
                 )}
                 <input
@@ -477,6 +565,22 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                   value={mcpUrl}
                   onChange={(event) => setMcpUrl(event.target.value)}
                 />
+                {formTokenPick && (
+                  <>
+                    <input
+                      ref={mcpTokenRef}
+                      id="settings-mcp-token"
+                      className="env-input"
+                      type="password"
+                      autoComplete="off"
+                      placeholder={`${formTokenPick.name} token`}
+                      aria-label={`${formTokenPick.name} token`}
+                      value={mcpTokenInput}
+                      onChange={(event) => { setMcpTokenInput(event.target.value); setSaveState('idle') }}
+                    />
+                    <p className="env-hint">{formTokenPick.tokenGuidance} <a className="settings-key-link" href={formTokenPick.tokenLink} target="_blank" rel="noreferrer">Create the token</a></p>
+                  </>
+                )}
                 <button className="settings-link-button" type="button" disabled={!mcpName.trim() || !mcpUrl.trim() || mcpServers.length >= 16} onClick={addMcpServer}>Add</button>
                 <div className="env-mcp-picks">
                   <p className="env-hint">No URL in hand? Popular picks — tap a hosted one to fill in the fields above:</p>
@@ -488,10 +592,17 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                             className="env-mcp-pick"
                             type="button"
                             disabled={mcpServers.some((server) => server.url === pick.url) || mcpServers.length >= 16}
-                            onClick={() => { setMcpName(pick.name); setMcpUrl(pick.url ?? ''); setSaveState('idle') }}
+                            onClick={() => {
+                              setMcpName(pick.name)
+                              setMcpUrl(pick.url ?? '')
+                              setSaveState('idle')
+                              // A token-based pick's next step is its token
+                              // field — put the cursor there.
+                              if (pick.authToken) requestAnimationFrame(() => mcpTokenRef.current?.focus())
+                            }}
                           >
                             <span className="env-mono">{pick.name}</span>
-                            <span className="env-mcp-pick-desc">{pick.description}</span>
+                            <span className="env-mcp-pick-desc">{pick.description}{pick.authToken ? ' Connects with a token you paste here in Settings.' : ''}</span>
                           </button>
                         ) : (
                           <a className="env-mcp-pick" href={pick.link} target="_blank" rel="noreferrer">
@@ -502,7 +613,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                       </li>
                     ))}
                   </ul>
-                  <p className="env-hint">Most hosted picks ask you to sign in when they connect — that sign-in is not wired up yet. DeepWiki works right away.</p>
+                  <p className="env-hint">Token-based picks connect with a token pasted here in Settings — stored encrypted, never typed in chat. The rest ask for a sign-in that is not wired up yet. DeepWiki works right away.</p>
                 </div>
               </div>
               <p className="env-hint">Remote https servers she can call from chat.</p>

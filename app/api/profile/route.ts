@@ -15,9 +15,12 @@ import {
 import {
   SecretsNotConfiguredError,
   SecretsWriteError,
+  clearMcpToken,
   clearPersonKey,
   getPersonKey,
   personHasKey,
+  personHasMcpToken,
+  saveMcpToken,
   savePersonKey,
   type PersonKeyKind,
 } from '@/lib/secrets'
@@ -297,6 +300,17 @@ export async function GET() {
   if (profile.openaiKeyRef && !openaiOnFile) { profile.openaiKeyRef = null; reconciled = true }
   if (profile.geminiKeyRef && !geminiOnFile) { profile.geminiKeyRef = null; reconciled = true }
   if (profile.anthropicKeyRef && !anthropicOnFile) { profile.anthropicKeyRef = null; reconciled = true }
+  // The same reconcile for MCP server tokens: a server whose token is
+  // not actually in the secrets store shows as tokenless, so Settings
+  // (and Nadia's "cannot connect yet" honesty) tells the truth.
+  if (profile.mcpServers.some((server) => server.tokenRef)) {
+    const tokenOnFile = await Promise.all(
+      profile.mcpServers.map((server) => (server.tokenRef ? personHasMcpToken(email, server.url) : Promise.resolve(true))),
+    )
+    profile.mcpServers.forEach((server, index) => {
+      if (server.tokenRef && !tokenOnFile[index]) { server.tokenRef = null; reconciled = true }
+    })
+  }
   if (reconciled) await savePersonProfile(email, profile)
 
   return NextResponse.json({
@@ -395,8 +409,18 @@ export async function PUT(request: Request) {
     }
     next.mcpTools = [...fields.mcpTools]
   }
+  // MCP server tokens follow the key fields' discipline: an entry may
+  // carry a freshly typed raw token (save it), an explicit null (clear
+  // it), or no token field at all (keep whatever the stored entry for
+  // that URL has). A client-sent tokenRef is never trusted — refs are
+  // derived from the secrets store, exactly like the key refs above.
+  // Operations are planned here and executed just before the profile
+  // is stored, so a rejected field can never strand a written token
+  // without its ref, and a failed token write fails the whole save.
+  const mcpTokenOps: { url: string; action: 'save' | 'clear'; rawToken?: string }[] = []
   if ('mcpServers' in fields) {
     if (!Array.isArray(fields.mcpServers) || fields.mcpServers.length > 16) return badRequest('MCP servers must be a list of up to 16 servers.')
+    const storedByUrl = new Map(next.mcpServers.map((server) => [server.url, server]))
     const servers: PersonProfile['mcpServers'] = []
     const seen = new Set<string>()
     for (const candidate of fields.mcpServers) {
@@ -412,7 +436,29 @@ export async function PUT(request: Request) {
       if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocal)) return badRequest('MCP server URLs must be https (http is allowed only for localhost).')
       if (seen.has(parsed.toString())) continue
       seen.add(parsed.toString())
-      servers.push({ name, url: parsed.toString(), addedAt: typeof item.addedAt === 'string' && item.addedAt ? item.addedAt : new Date().toISOString() })
+      const normalized = parsed.toString()
+      let tokenRef = storedByUrl.get(normalized)?.tokenRef ?? null
+      if ('token' in item) {
+        if (item.token === null) {
+          mcpTokenOps.push({ url: normalized, action: 'clear' })
+          tokenRef = null
+        } else if (typeof item.token === 'string') {
+          const rawToken = item.token.trim()
+          if (!rawToken) return badRequest('A server token must not be empty — leave the field out to keep the current token.')
+          if (rawToken.startsWith('set:')) return badRequest('Please paste the full token.')
+          if (rawToken.length > MAX_KEY_LENGTH) return badRequest('That server token is too long.')
+          mcpTokenOps.push({ url: normalized, action: 'save', rawToken })
+          tokenRef = `set:${rawToken.slice(-4)}`
+        } else {
+          return badRequest('A server token must be text or null.')
+        }
+      }
+      servers.push({ name, url: normalized, addedAt: typeof item.addedAt === 'string' && item.addedAt ? item.addedAt : new Date().toISOString(), tokenRef })
+    }
+    // A server dropped from the list loses its token too — a secret
+    // must not outlive the connection it belonged to.
+    for (const stored of next.mcpServers) {
+      if (!seen.has(stored.url) && stored.tokenRef) mcpTokenOps.push({ url: stored.url, action: 'clear' })
     }
     next.mcpServers = servers
     next.mcpTools = servers.map((server) => server.name)
@@ -444,6 +490,18 @@ export async function PUT(request: Request) {
       return badRequest(`Memory must be text under ${MAX_MEMORY_LENGTH} characters.`)
     }
     memoryEdit = fields.memoryMd
+  }
+
+  // Execute the planned MCP token writes now — after every field has
+  // validated, before the profile carrying their refs is stored. A
+  // failed write fails the whole save, like a key write does.
+  for (const op of mcpTokenOps) {
+    try {
+      if (op.action === 'save') await saveMcpToken(email, op.url, op.rawToken as string)
+      else await clearMcpToken(email, op.url)
+    } catch (reason) {
+      return keyStorageError(reason)
+    }
   }
 
   await storeProfile(email, next)

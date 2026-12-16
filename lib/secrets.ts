@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import { get, put } from '@vercel/blob'
 import { personKeyFromEmail } from '@/lib/person'
 
@@ -51,9 +51,18 @@ interface SecretsFile {
   openai: StoredKey | null
   gemini: StoredKey | null
   anthropic: StoredKey | null
+  /**
+   * Per-server MCP tokens, keyed by the slot id derived from the
+   * server's URL (see mcpTokenSlot) — a person can save up to 16
+   * servers, each with its own token, and no fixed kind list could
+   * name them. Files written before this field existed parse with an
+   * empty map; the tokens join the same encrypted store, never the
+   * profile.
+   */
+  mcpTokens: Record<string, StoredKey>
 }
 
-const EMPTY_SECRETS_FILE: SecretsFile = { version: 1, simli: null, otari: null, elevenlabs: null, openai: null, gemini: null, anthropic: null }
+const EMPTY_SECRETS_FILE: SecretsFile = { version: 1, simli: null, otari: null, elevenlabs: null, openai: null, gemini: null, anthropic: null, mcpTokens: {} }
 
 const SECRETS_FILE = 'secrets.json'
 const IV_BYTES = 12
@@ -115,6 +124,14 @@ function parseSecretsFile(text: string): SecretsFile {
       if (typeof item.ciphertext !== 'string' || typeof item.iv !== 'string') return null
       return { ciphertext: item.ciphertext, iv: item.iv, savedAt: typeof item.savedAt === 'string' ? item.savedAt : '' }
     }
+    const mcpTokens: Record<string, StoredKey> = {}
+    if (value.mcpTokens && typeof value.mcpTokens === 'object' && !Array.isArray(value.mcpTokens)) {
+      for (const [slot, candidate] of Object.entries(value.mcpTokens)) {
+        const stored = entry(candidate)
+        if (stored) mcpTokens[slot] = stored
+        if (Object.keys(mcpTokens).length >= 32) break
+      }
+    }
     return {
       version: 1,
       simli: entry(value.simli),
@@ -123,6 +140,7 @@ function parseSecretsFile(text: string): SecretsFile {
       openai: entry(value.openai),
       gemini: entry(value.gemini),
       anthropic: entry(value.anthropic),
+      mcpTokens,
     }
   } catch {
     return EMPTY_SECRETS_FILE
@@ -204,5 +222,69 @@ export async function clearPersonKey(email: string, kind: PersonKeyKind): Promis
   const file = await readSecretsFile(email)
   if (!file || !file[kind]) return
   file[kind] = null
+  await writeSecretsFile(email, file)
+}
+
+// ---------------------------------------------------------------------------
+// Per-server MCP tokens. Some hosted MCP servers (GitHub above all)
+// authenticate with a static personal token sent as an Authorization
+// bearer instead of an OAuth sign-in. A token belongs to ONE server,
+// so it is stored under a slot derived from that server's URL — a
+// hash, so the secrets file never carries the URL/token pairing in
+// the clear and the slot stays stable across saves. The discipline is
+// the key store's: encrypted at rest, masked ref in the profile,
+// decrypted only into a local variable for the outbound MCP request,
+// never in a response, header echo, error, or log.
+// ---------------------------------------------------------------------------
+
+/** Slot key for one server's token inside the secrets file. */
+function mcpTokenSlot(url: string): string {
+  return createHash('sha256').update(url.trim()).digest('hex').slice(0, 32)
+}
+
+/** Whether a token for this server is on file for the person. Mirrors personHasKey's semantics. */
+export async function personHasMcpToken(email: string, url: string): Promise<boolean> {
+  if (!email || !url || !blobConfigured() || !masterKey()) return false
+  const file = await readSecretsFile(email)
+  return Boolean(file?.mcpTokens[mcpTokenSlot(url)])
+}
+
+/**
+ * The decrypted token for one server, or null when none is on file or
+ * it cannot be decrypted. Lives only in a local variable for the
+ * duration of one MCP connection — never anywhere else.
+ */
+export async function getMcpToken(email: string, url: string): Promise<string | null> {
+  const key = masterKey()
+  if (!email || !url || !key) return null
+  const file = await readSecretsFile(email)
+  const stored = file?.mcpTokens[mcpTokenSlot(url)]
+  if (!stored) return null
+  return decryptValue(key, stored)
+}
+
+/**
+ * Encrypt and store one server's token. Throws
+ * SecretsNotConfiguredError / SecretsWriteError exactly like
+ * savePersonKey — a save that did not happen is a visible error.
+ */
+export async function saveMcpToken(email: string, url: string, rawToken: string): Promise<void> {
+  const key = masterKey()
+  if (!blobConfigured() || !key) throw new SecretsNotConfiguredError()
+  const file = (await readSecretsFile(email)) ?? { ...EMPTY_SECRETS_FILE }
+  // Immutable update: the fallback above can share EMPTY's map.
+  file.mcpTokens = { ...file.mcpTokens, [mcpTokenSlot(url)]: encryptValue(key, rawToken) }
+  await writeSecretsFile(email, file)
+}
+
+/** Remove one server's token. Same throwing contract as clearPersonKey. */
+export async function clearMcpToken(email: string, url: string): Promise<void> {
+  if (!blobConfigured()) throw new SecretsNotConfiguredError()
+  const file = await readSecretsFile(email)
+  const slot = mcpTokenSlot(url)
+  if (!file || !file.mcpTokens[slot]) return
+  const next = { ...file.mcpTokens }
+  delete next[slot]
+  file.mcpTokens = next
   await writeSecretsFile(email, file)
 }

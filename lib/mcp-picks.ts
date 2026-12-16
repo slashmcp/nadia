@@ -14,10 +14,14 @@
  * (Exa, Tavily, Firecrawl, Brave Search, Jina, the Fetch reference
  * server). Google Maps is not here either — it is already built in.
  *
- * Honesty note baked into the entries: most hosted servers ask the
- * visitor to sign in when they connect, and Nadia's v1 add-flow
- * (name + URL, no credentials — see lib/person.ts) cannot complete a
- * sign-in yet. DeepWiki is the exception that works keyless today.
+ * Honesty note baked into the entries: hosted servers connect one of
+ * three ways. DeepWiki works keyless today. Token-based servers
+ * (authToken below — GitHub above all) connect with a static personal
+ * token the visitor pastes into Settings, stored encrypted and sent
+ * as an Authorization bearer (lib/secrets.ts); the token never goes
+ * in chat. The rest ask the visitor to sign in with the service
+ * (OAuth) when they connect, and that sign-in cannot be completed
+ * from Nadia yet — those picks say so in their note.
  */
 export interface McpPick {
   /** Display name — also the name saved into the person's profile. */
@@ -33,6 +37,12 @@ export interface McpPick {
   installHint?: string
   /** Plain-words caveat shown with the pick (usually the sign-in reality). */
   note?: string
+  /** True when the server accepts a static bearer token the person pastes in Settings (as opposed to an OAuth sign-in Nadia cannot complete). */
+  authToken?: boolean
+  /** Token picks only: one line shown with the Settings token field — what token to create, with what access. */
+  tokenGuidance?: string
+  /** Token picks only: where the person creates the token. */
+  tokenLink?: string
 }
 
 const SIGN_IN_NOTE = 'Asks you to sign in with the service when it connects — that sign-in is not wired up in Nadia yet, so it may not connect until it is.'
@@ -52,7 +62,10 @@ export const MCP_PICKS: McpPick[] = [
     link: 'https://registry.modelcontextprotocol.io/v0/servers/io.github.github/github-mcp-server',
     kind: 'remote',
     url: 'https://api.githubcopilot.com/mcp/',
-    note: SIGN_IN_NOTE,
+    note: 'Connects with a read-only personal token you paste in Settings — the token never goes in chat.',
+    authToken: true,
+    tokenGuidance: 'Create a fine-grained personal access token with read-only access — repository permissions Contents, Issues, Pull requests, and Metadata, all set to Read — then paste it here. The token lives in Settings only, never in chat.',
+    tokenLink: 'https://github.com/settings/personal-access-tokens/new',
   },
   {
     name: 'Notion',
@@ -92,7 +105,10 @@ export const MCP_PICKS: McpPick[] = [
     link: 'https://registry.modelcontextprotocol.io/v0/servers/com.stripe/mcp',
     kind: 'remote',
     url: 'https://mcp.stripe.com',
-    note: SIGN_IN_NOTE,
+    note: 'Connects with a restricted API key you paste in Settings — the key never goes in chat.',
+    authToken: true,
+    tokenGuidance: 'A restricted API key with read-only access works as the token — create one in your Stripe dashboard, then paste it here.',
+    tokenLink: 'https://dashboard.stripe.com/apikeys',
   },
   {
     name: 'Supabase',
@@ -100,7 +116,10 @@ export const MCP_PICKS: McpPick[] = [
     link: 'https://supabase.com/docs',
     kind: 'remote',
     url: 'https://mcp.supabase.com/mcp',
-    note: SIGN_IN_NOTE,
+    note: 'Connects with a personal access token you paste in Settings — the token never goes in chat.',
+    authToken: true,
+    tokenGuidance: 'A personal access token works as the token — create one in your Supabase account settings, then paste it here.',
+    tokenLink: 'https://supabase.com/dashboard/account/tokens',
   },
   {
     name: 'Neon',
@@ -108,7 +127,10 @@ export const MCP_PICKS: McpPick[] = [
     link: 'https://registry.modelcontextprotocol.io/v0/servers/com.neon/mcp',
     kind: 'remote',
     url: 'https://mcp.neon.tech/mcp',
-    note: SIGN_IN_NOTE,
+    note: 'Connects with an API key you paste in Settings — the key never goes in chat.',
+    authToken: true,
+    tokenGuidance: 'A Neon API key works as the token — create one in your Neon console settings, then paste it here.',
+    tokenLink: 'https://console.neon.tech/app/settings/api-keys',
   },
   {
     name: 'Figma',
@@ -124,7 +146,10 @@ export const MCP_PICKS: McpPick[] = [
     link: 'https://registry.modelcontextprotocol.io/v0/servers/com.cloudflare.mcp/mcp',
     kind: 'remote',
     url: 'https://mcp.cloudflare.com/mcp',
-    note: SIGN_IN_NOTE,
+    note: 'Connects with an API token you paste in Settings — the token never goes in chat.',
+    authToken: true,
+    tokenGuidance: 'A Cloudflare API token works as the token — create one in your Cloudflare profile, then paste it here.',
+    tokenLink: 'https://dash.cloudflare.com/profile/api-tokens',
   },
   {
     name: 'Context7',
@@ -187,8 +212,14 @@ export function mcpPicksPromptBlock(): string {
   const local = MCP_PICKS.filter((pick) => pick.kind === 'local')
   const lines = remote.map((pick) => {
     const note = pick.note ? ` (${pick.note})` : ''
-    return `- ${pick.name} — ${pick.description} To add it for them, end with [SETTING: mcpServer = ${pick.name} | ${pick.url}]. More about it: ${pick.link}.${note}`
+    let token = ''
+    if (pick.authToken && pick.name === 'GitHub') {
+      token = ` This one connects with a token, not a sign-in: the card adds the server, and then the token itself goes into Settings — never this chat, and you must never ask for it here. Tell them GitHub wants a fine-grained personal access token with read-only repository access (Contents, Issues, Pull requests, and Metadata set to Read), and carry the creation link as a link option: Create a GitHub token -> ${pick.tokenLink}. Until the token is in Settings, GitHub is saved but cannot connect — say so plainly, and say what it unlocks once it can: you reading their repositories, issues, and pull requests directly.`
+    } else if (pick.authToken) {
+      token = ` This one connects with a token pasted into Settings — never this chat, and you must never ask for it here; until the token is there, the server is saved but cannot connect.`
+    }
+    return `- ${pick.name} — ${pick.description} To add it for them, end with [SETTING: mcpServer = ${pick.name} | ${pick.url}]. More about it: ${pick.link}.${note}${token}`
   })
   const localLine = local.map((pick) => `${pick.name} — ${pick.description} Install: ${pick.installHint}; more: ${pick.link}`).join('\n')
-  return `\n\n## MCP servers you can offer (the pick list)\nWhen a visitor wants to add an MCP server but has no URL in hand — in the interview or in conversation — do not leave them at a blank name-and-URL ask: offer picks from this list. In speech, name at most three that fit their goal, each with its one-line description; offer more only if they ask. If they pick one of the hosted servers below, set it with the exact [SETTING: mcpServer = ...] line given for it. Be honest about sign-in: most hosted picks ask the person to sign in when the server connects, and that sign-in is not wired up in you yet, so the server may not connect until it is — DeepWiki is the exception, it needs no sign-in and works today. Never invent a server, a URL, or a capability that is not on this list.\n${lines.join('\n')}\nThree more picks run on the person's own computer, so they cannot be added through you — mention them only if the person asks about local tools:\n${localLine}`
+  return `\n\n## MCP servers you can offer (the pick list)\nWhen a visitor wants to add an MCP server but has no URL in hand — in the interview or in conversation — do not leave them at a blank name-and-URL ask: offer picks from this list. In speech, name at most three that fit their goal, each with its one-line description; offer more only if they ask. If they pick one of the hosted servers below, set it with the exact [SETTING: mcpServer = ...] line given for it. Be honest about how each one connects: token-based picks (marked in their lines) connect once the person pastes that server's token into Settings — a token never goes in this chat and you never ask for one here; picks that need a sign-in with the service cannot connect yet, because that sign-in is not wired up in you — say so plainly rather than promising they will work. DeepWiki needs nothing and works today. Never invent a server, a URL, or a capability that is not on this list.\n${lines.join('\n')}\nThree more picks run on the person's own computer, so they cannot be added through you — mention them only if the person asks about local tools:\n${localLine}`
 }

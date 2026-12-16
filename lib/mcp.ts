@@ -16,6 +16,13 @@ export interface McpServerConfig {
   name: string
   url: string
   headers?: Record<string, string>
+  /**
+   * Non-secret tag describing the config's identity for cache keys:
+   * when the headers change in substance (a personal token replaced —
+   * pass its masked ref), a different tag must not reuse a client
+   * built with the old headers. Never a secret value.
+   */
+  cacheTag?: string
 }
 
 export interface McpToolDef {

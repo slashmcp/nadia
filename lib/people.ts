@@ -108,7 +108,14 @@ function parseMcpServers(value: unknown): PersonProfile['mcpServers'] {
     if (!candidate || typeof candidate !== 'object') continue
     const item = candidate as Record<string, unknown>
     if (typeof item.name !== 'string' || !item.name.trim() || typeof item.url !== 'string' || !item.url.trim()) continue
-    servers.push({ name: item.name.trim().slice(0, 40), url: item.url.trim().slice(0, 500), addedAt: typeof item.addedAt === 'string' ? item.addedAt : '' })
+    servers.push({
+      name: item.name.trim().slice(0, 40),
+      url: item.url.trim().slice(0, 500),
+      addedAt: typeof item.addedAt === 'string' ? item.addedAt : '',
+      // Only a masked ref survives the round trip — anything else a
+      // stored profile claims here is dropped, never trusted.
+      tokenRef: typeof item.tokenRef === 'string' && item.tokenRef.startsWith('set:') ? item.tokenRef.slice(0, 24) : null,
+    })
     if (servers.length >= 16) break
   }
   return servers

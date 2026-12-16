@@ -342,8 +342,11 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
 .env-input::placeholder { color: rgb(245 247 246 / 45%); }
 .env-input:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .env-mcp-list { display: grid; gap: 0.35rem; width: 100%; margin: 0; padding: 0; list-style: none; }
-.env-mcp-item { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.env-mcp-item { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; }
 .env-mcp-item .env-mono { overflow: hidden; font-size: 0.76rem; text-overflow: ellipsis; white-space: nowrap; }
+.env-mcp-token { display: grid; gap: 0.35rem; width: 100%; }
+.env-mcp-token .env-input { width: 100%; }
+.env-mcp-token .settings-link-button { justify-self: start; }
 .env-mcp-picks { display: grid; gap: 0.45rem; width: 100%; margin-top: 0.35rem; }
 .env-mcp-pick-list { display: grid; gap: 0.35rem; margin: 0; padding: 0; list-style: none; }
 .env-mcp-pick { display: grid; gap: 0.15rem; width: 100%; padding: 0.5rem 0.7rem; border: 1px solid rgb(255 255 255 / 14%); border-radius: 0.75rem; background: rgb(10 13 14 / 50%); color: var(--foreground); font: inherit; text-align: left; text-decoration: none; cursor: pointer; }

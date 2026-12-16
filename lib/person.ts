@@ -6,11 +6,19 @@ import { createHash } from 'node:crypto'
  * MCP tools, and their charter additions. Storage lands per person under the
  * key derived from their sign-in email; profiles never mix across people.
  */
-/** One MCP server a person has saved in Settings (remote HTTP servers only — name + URL; no credentials in v1). */
+/**
+ * One MCP server a person has saved in Settings (remote HTTP servers
+ * only). A server that authenticates with a static token (GitHub and
+ * its kind) carries only the token's masked ref here — the token
+ * itself lives encrypted in the secrets store (lib/secrets.ts),
+ * keyed by the server's URL, and never enters the profile.
+ */
 export interface McpServerEntry {
   name: string
   url: string
   addedAt: string
+  /** Masked ref to this server's token in the secrets store (`set:<last4>`), or null when the server has no token. Never the token itself. */
+  tokenRef: string | null
 }
 
 export interface PersonProfile {
