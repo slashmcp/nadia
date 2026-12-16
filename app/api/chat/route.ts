@@ -18,6 +18,7 @@ import { resolveToolName } from '@/lib/tool-resolve'
 import { DEFAULT_PROFILE, type McpServerEntry } from '@/lib/person'
 import { MCP_PICKS, mcpPicksPromptBlock } from '@/lib/mcp-picks'
 import { FACE_IDS, FACE_OPTIONS, VOICE_IDS, VOICE_OPTIONS } from '@/lib/profile-options'
+import { resolveCoreMode } from '@/lib/core-mode'
 
 export const runtime = 'nodejs'
 export const maxDuration = 60
@@ -425,6 +426,13 @@ class UpstreamFailure extends Error {
 class ClientGoneError extends Error {}
 
 export async function POST(request: Request) {
+  // Nadia Core rebuild, Phase 0: per-request core selection flag.
+  // Defaults to 'legacy' for everyone; the 'core' path is not wired
+  // yet, so both modes run the legacy implementation below. The
+  // resolved mode is logged so later phases can verify canary flips.
+  const coreMode = resolveCoreMode(request)
+  console.info(`[chat] core mode: ${coreMode}`)
+
   const baseUrl = process.env.LLM_BASE_URL
   if (!baseUrl) return NextResponse.json({ error: 'Nadia’s chat service is not configured.' }, { status: 503 })
 
