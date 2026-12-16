@@ -14,6 +14,7 @@ import {
 import { getMcpToken, getPersonKey, personHasKey } from '@/lib/secrets'
 import { PERSONAL_LLM_PROVIDERS } from '@/lib/llm-providers'
 import { McpClient, type McpServerConfig } from '@/lib/mcp'
+import { resolveToolName } from '@/lib/tool-resolve'
 import { DEFAULT_PROFILE, type McpServerEntry } from '@/lib/person'
 import { MCP_PICKS, mcpPicksPromptBlock } from '@/lib/mcp-picks'
 import { FACE_IDS, FACE_OPTIONS, VOICE_IDS, VOICE_OPTIONS } from '@/lib/profile-options'
@@ -866,33 +867,26 @@ export async function POST(request: Request) {
             for (const call of toolCalls) {
               let args: Record<string, unknown> = {}
               try { args = JSON.parse(call.args || '{}') as Record<string, unknown> } catch { args = {} }
-              let registered = registry.toolRegistry.get(call.name)
-              if (!registered) {
-                // The model sometimes emits a tool's RAW name
-                // (glazyr_navigate) instead of the exposed name the
-                // registry keys (glazyr__glazyr_navigate) — the
-                // servers' own tool descriptions prime the raw
-                // names, and an exact-lookup miss used to end the
-                // matter: zero calls left the building and the "not
-                // available" feedback became her spoken answer
-                // (diagnosed Dec 15, natural browse turns failing
-                // while exact-name turns succeeded). Fall back to an
-                // UNAMBIGUOUS raw-name match — a registered entry
-                // whose underlying toolName is the emitted name, or
-                // whose exposed name ends with `__<emitted>` — and
-                // dispatch it normally. More than one match is a
-                // guess, and a guess is never made: the turn hears
-                // "not available" and the ambiguity is logged.
-                const matches = [...registry.toolRegistry.entries()].filter(
-                  ([exposed, entry]) => entry.toolName === call.name || exposed.endsWith(`__${call.name}`),
-                )
-                if (matches.length === 1) {
-                  const [exposed, entry] = matches[0]
-                  console.log(`[chat] tool name resolved by raw-name fallback: ${call.name} -> ${exposed}`)
-                  registered = entry
-                } else if (matches.length > 1) {
-                  console.error(`[chat] tool name ${call.name} matches more than one registered tool (${matches.map(([exposed]) => exposed).join(', ')}) — not dispatching`)
+              // Name resolution lives in lib/tool-resolve.ts: the
+              // model emits the same tool under several name shapes
+              // (exposed, raw, slug + short action), and every shape
+              // must land on the same registered tool — an exact
+              // lookup alone left browse turns at the mercy of which
+              // shape the model happened to pick (Dec 15).
+              // Resolution is unambiguous-or-nothing: an ambiguous
+              // name is never dispatched, and the turn hears
+              // "not available".
+              let registered: { serverSlug: string; toolName: string } | undefined
+              const resolution = resolveToolName(registry.toolRegistry, call.name)
+              if (resolution.kind === 'resolved') {
+                registered = resolution.entry
+                if (resolution.rule === 'raw-name') {
+                  console.log(`[chat] tool name resolved by raw-name fallback: ${call.name} -> ${resolution.exposed}`)
+                } else if (resolution.rule === 'slug-normalized') {
+                  console.log(`[chat] tool name resolved by slug-normalized fallback: ${call.name} -> ${resolution.exposed}`)
                 }
+              } else if (resolution.kind === 'ambiguous') {
+                console.error(`[chat] tool name ${call.name} matches more than one registered tool (${resolution.candidates.join(', ')}) — not dispatching`)
               }
               let content: string
               if (!registered) {
