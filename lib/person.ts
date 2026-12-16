@@ -19,6 +19,12 @@ export interface McpServerEntry {
   addedAt: string
   /** Masked ref to this server's token in the secrets store (`set:<last4>`), or null when the server has no token. Never the token itself. */
   tokenRef: string | null
+  /** Masked ref to this server's OAuth connection in the secrets store (`set:<last4>` of its refresh token), or null when the server is not connected by sign-in. The tokens themselves never enter the profile. */
+  oauthRef: string | null
+  /** Display label for the account the OAuth sign-in connected (an email or name the provider returned), or null when it returned none. Display only. */
+  oauthAccount: string | null
+  /** True when the sign-in's refresh has failed and the connection is dead until the person reconnects it in Settings. Recomputed against the secrets store on every profile read. */
+  oauthNeedsReconnect: boolean
 }
 
 export interface PersonProfile {

@@ -286,7 +286,9 @@ export function NadiaStage() {
   const [settingProposal, setSettingProposal] = useState<SettingProposalState | null>(null)
   const [replyChoices, setReplyChoices] = useState<ReplyChoice[]>([])
   const [copiedAction, setCopiedAction] = useState('')
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  // The MCP OAuth callback lands back here with ?settings=1 — open
+  // the panel straight onto the connection the person just made.
+  const [settingsOpen, setSettingsOpen] = useState(() => typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('settings'))
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const [avatarBroken, setAvatarBroken] = useState(false)
   const accountMenuRef = useRef<HTMLDivElement | null>(null)

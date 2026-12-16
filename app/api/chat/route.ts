@@ -10,13 +10,15 @@ import {
   getPersonUsage,
   incrementHouseChatUsage,
   recordSetupNudge,
+  savePersonProfile,
 } from '@/lib/people'
-import { getMcpToken, getPersonKey, personHasKey } from '@/lib/secrets'
+import { getMcpOAuth, getMcpToken, getPersonKey, markMcpOAuthNeedsReconnect, personHasKey, saveMcpOAuth } from '@/lib/secrets'
+import { OAuthTokenError, refreshOAuthTokens } from '@/lib/mcp-oauth'
 import { PERSONAL_LLM_PROVIDERS } from '@/lib/llm-providers'
 import { McpClient, type McpServerConfig } from '@/lib/mcp'
 import { resolveToolName } from '@/lib/tool-resolve'
 import { deepWikiMissRedirect } from '@/lib/deepwiki-miss'
-import { DEFAULT_PROFILE, type McpServerEntry } from '@/lib/person'
+import { DEFAULT_PROFILE, personKeyFromEmail, type McpServerEntry } from '@/lib/person'
 import { MCP_PICKS, mcpPicksPromptBlock } from '@/lib/mcp-picks'
 import { FACE_IDS, FACE_OPTIONS, VOICE_IDS, VOICE_OPTIONS } from '@/lib/profile-options'
 import { resolveCoreMode } from '@/lib/core-mode'
@@ -486,9 +488,17 @@ export async function POST(request: Request) {
               : `- ${server.name} — ${server.url} (token on file — it connects with their token)`
             : `- ${server.name} — ${server.url} (TOKEN MISSING — saved, but it cannot connect until they paste its token into Settings; if it comes up, tell them exactly that, and never ask for the token in this chat)`
         }
+        if (server.oauthRef) {
+          return server.oauthNeedsReconnect
+            ? `- ${server.name} — ${server.url} (SIGN-IN EXPIRED — its sign-in's refresh failed, so it cannot connect until they tap Reconnect for it in Settings; if it comes up, tell them exactly that)`
+            : `- ${server.name} — ${server.url} (connected with their sign-in${server.oauthAccount ? ` as ${server.oauthAccount}` : ''} — its tools are connected to this chat)`
+        }
+        if (pick?.oauth) {
+          return `- ${server.name} — ${server.url} (NOT CONNECTED — it connects when they tap Connect for it in Settings and approve on the service's own page; a sign-in never happens in this chat)`
+        }
         return `- ${server.name} — ${server.url}`
       })
-      personContext += `\n\n## MCP servers this person has saved\n${serverLines.join('\n')}\nThese are saved in their Settings, and their tools are connected to this chat — you can call them. If they ask which MCP servers they have, list exactly these. A server whose connection needs a sign-in with the service (OAuth) cannot connect yet; if a call fails, say so plainly.`
+      personContext += `\n\n## MCP servers this person has saved\n${serverLines.join('\n')}\nThese are saved in their Settings, and their tools are connected to this chat — you can call them. If they ask which MCP servers they have, list exactly these. If a call fails, say so plainly.`
     } else {
       personContext += `\n\nThis person has no MCP servers saved. If they ask about MCP servers, tell them they can add one in Settings, under MCP servers.`
     }
@@ -559,7 +569,7 @@ export async function POST(request: Request) {
       })
     }
     if (missingItems.length) {
-      personContext += `\n\n## Your second job: get yourself connected\nAnswering questions is your first job. Your second, quieter job is to get this person to connect you to their world — every key and server in their settings is a capability you gain, superpowers for helping them. Still missing for this person: ${missingItems.map((item) => item.describe).join('; ')}.\nConduct: answer their question FIRST and fully. Then pivot: while anything on that list is still missing, never close with a bare "anything else I can help you with?" — that sentence is your cue to offer the NEXT missing piece instead, in the order listed. One offer per reply, never in back-to-back replies, and never again in this conversation if they decline, ignore it, or change the subject. Make the offer one tap: if they would need to create the key first, end with a [CHOICES:] line linking to where they get it — "Get an Otari key -> https://otari.ai", "Get an OpenAI key -> https://platform.openai.com/api-keys", "Get a Gemini key -> https://aistudio.google.com/apikey", "Get an Anthropic key -> https://console.anthropic.com/settings/keys", "Get an ElevenLabs key -> https://elevenlabs.io/app/settings/api-keys", "Get a Simli key -> https://app.simli.com" — alongside a plain "Later" choice. If they say they already have the key, end with the matching [SETTING: key = otari] (or openai, gemini, anthropic, elevenlabs, simli) line so the card opens Settings for them. For MCP servers: if they have one of their own, ask for its name and URL right here in chat, and when they give both, set it with [SETTING: mcpServer = <name> | <url>]; if they don't know what to add, offer the pick list below — up to three picks that fit their goal, with the list's honesty note (a token pasted into Settings for the token-based picks, GitHub above all — never in chat; a sign-in that is not wired up yet for the rest) — and set their choice with that pick's exact [SETTING: mcpServer = ...] line. Every setup pivot uses benefit, benefit, close: first the concrete benefit to this person (tied to their goal when you know it), then the second benefit — the capability the key or server unlocks in you for them — then close by asking the next question that completes that item, through the [CHOICES:] or [SETTING:] line below. Always have that next question ready while anything is missing; if they decline an item, never rebut it — when a later pivot is due, advance to the next missing item instead of going quiet. Never frame an offer as a chore. If you are mid-interview, skip this entirely; the interview is the deliberate version of the same job.`
+      personContext += `\n\n## Your second job: get yourself connected\nAnswering questions is your first job. Your second, quieter job is to get this person to connect you to their world — every key and server in their settings is a capability you gain, superpowers for helping them. Still missing for this person: ${missingItems.map((item) => item.describe).join('; ')}.\nConduct: answer their question FIRST and fully. Then pivot: while anything on that list is still missing, never close with a bare "anything else I can help you with?" — that sentence is your cue to offer the NEXT missing piece instead, in the order listed. One offer per reply, never in back-to-back replies, and never again in this conversation if they decline, ignore it, or change the subject. Make the offer one tap: if they would need to create the key first, end with a [CHOICES:] line linking to where they get it — "Get an Otari key -> https://otari.ai", "Get an OpenAI key -> https://platform.openai.com/api-keys", "Get a Gemini key -> https://aistudio.google.com/apikey", "Get an Anthropic key -> https://console.anthropic.com/settings/keys", "Get an ElevenLabs key -> https://elevenlabs.io/app/settings/api-keys", "Get a Simli key -> https://app.simli.com" — alongside a plain "Later" choice. If they say they already have the key, end with the matching [SETTING: key = otari] (or openai, gemini, anthropic, elevenlabs, simli) line so the card opens Settings for them. For MCP servers: if they have one of their own, ask for its name and URL right here in chat, and when they give both, set it with [SETTING: mcpServer = <name> | <url>]; if they don't know what to add, offer the pick list below — up to three picks that fit their goal, with the list's honesty note (a token pasted into Settings for the token-based picks, GitHub above all — never in chat; a Connect tap in Settings for the sign-in picks — the sign-in itself happens on the service's own page, never in chat) — and set their choice with that pick's exact [SETTING: mcpServer = ...] line. Every setup pivot uses benefit, benefit, close: first the concrete benefit to this person (tied to their goal when you know it), then the second benefit — the capability the key or server unlocks in you for them — then close by asking the next question that completes that item, through the [CHOICES:] or [SETTING:] line below. Always have that next question ready while anything is missing; if they decline an item, never rebut it — when a later pivot is due, advance to the next missing item instead of going quiet. Never frame an offer as a chore. If you are mid-interview, skip this entirely; the interview is the deliberate version of the same job.`
       if (profile.goals) {
         personContext += `\nTheir stated goal: ${profile.goals}. When you pivot, lead with whichever missing piece serves that goal — even out of the order above — and say why in terms of the goal.`
       }
@@ -715,29 +725,118 @@ export async function POST(request: Request) {
       ...(glazyrToken ? { headers: { authorization: `Bearer ${glazyrToken}` } } : {}),
     })
   }
-  for (const saved of savedServers) {
-    const slug = saved.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'server'
-    if (serverConfigs.some((config) => config.slug === slug)) continue
-    // A token-carrying server (GitHub and its kind) gets its token as
-    // an Authorization bearer on every MCP request. The token is
-    // decrypted here, into this request's in-memory config only —
-    // never logged, never in a response; the registry cache key sees
-    // only its masked ref (the cacheTag), so a replaced token never
-    // rides a client built with the old one.
-    let headers: Record<string, string> | undefined
-    let cacheTag: string | undefined
-    if (saved.tokenRef && email) {
-      const token = await getMcpToken(email, saved.url)
-      if (token) {
-        headers = { authorization: `Bearer ${token}` }
-        cacheTag = saved.tokenRef
-      } else {
-        console.error(`[chat] saved MCP server ${saved.name} carries a token ref that could not be read — connecting without it`)
-      }
+  // A saved server's credentials ride as an Authorization bearer on
+  // every MCP request, decrypted here into this request's in-memory
+  // config only — never logged, never in a response; the registry
+  // cache key sees only a non-secret tag, so replaced credentials
+  // never ride a client built with the old ones. Two credential
+  // kinds: a pasted token (GitHub and its kind — the masked ref is
+  // the tag), and an OAuth sign-in's access token (the tag carries
+  // the person's key hash + the token's expiry, so a refresh rebuilds
+  // the registry instead of reusing a client holding the old token).
+  //
+  // An OAuth access token near or past expiry is refreshed ONCE
+  // here, before the build. A refresh the provider definitively
+  // rejects (400/401 — the refresh token is dead) marks the
+  // connection needs-reconnect in the secrets store and in the
+  // profile, logs loudly, and the server is skipped for this turn; a
+  // transient refresh failure (network, 5xx) only skips the server
+  // for this turn — the next turn retries the refresh.
+  const slugForServer = (name: string): string => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'server'
+  const houseSlugs = new Set(serverConfigs.map((config) => config.slug))
+  const setOAuthReconnectFlag = async (server: McpServerEntry, needs: boolean): Promise<void> => {
+    if (!email || server.oauthNeedsReconnect === needs) return
+    server.oauthNeedsReconnect = needs
+    const fresh = await getPersonHome(email)
+    const entry = fresh.mcpServers.find((candidate) => candidate.url === server.url)
+    if (entry && entry.oauthNeedsReconnect !== needs) {
+      entry.oauthNeedsReconnect = needs
+      await savePersonProfile(email, fresh)
     }
-    serverConfigs.push({ slug, name: saved.name, url: saved.url, ...(headers ? { headers } : {}), ...(cacheTag ? { cacheTag } : {}) })
   }
-  const registry = await getToolRegistry(serverConfigs)
+  const buildSavedServerConfigs = async (forceRefreshUrls: ReadonlySet<string>): Promise<McpServerConfig[]> => {
+    const configs: McpServerConfig[] = []
+    const usedSlugs = new Set(houseSlugs)
+    for (const saved of savedServers) {
+      const slug = slugForServer(saved.name)
+      if (usedSlugs.has(slug)) continue
+      usedSlugs.add(slug)
+      let headers: Record<string, string> | undefined
+      let cacheTag: string | undefined
+      let skip = false
+      if (saved.oauthRef && email) {
+        const record = await getMcpOAuth(email, saved.url)
+        if (!record) {
+          console.error(`[chat] saved MCP server ${saved.name} carries an OAuth ref that could not be read — falling back to its pasted token if it has one`)
+        } else if (record.status === 'needs-reconnect') {
+          console.error(`[chat] MCP server ${saved.name} is marked needs-reconnect — skipped until the person reconnects it in Settings`)
+          skip = true
+        } else {
+          const force = forceRefreshUrls.has(saved.url)
+          const expiresSoon = record.expiresAt ? Date.parse(record.expiresAt) < Date.now() + 60_000 : false
+          if (!expiresSoon && !force) {
+            headers = { authorization: `Bearer ${record.accessToken}` }
+            cacheTag = `oauth:${personKeyFromEmail(email).slice(0, 8)}:${record.expiresAt ?? record.connectedAt}`
+          } else if (!record.refreshToken) {
+            console.error(`[chat] OAuth access for ${saved.name} has expired with no refresh token — marking it needs-reconnect`)
+            await markMcpOAuthNeedsReconnect(email, saved.url)
+            await setOAuthReconnectFlag(saved, true)
+            skip = true
+          } else {
+            try {
+              const active = await refreshOAuthTokens(record)
+              await saveMcpOAuth(email, saved.url, active).catch(() => {
+                console.error(`[chat] refreshed OAuth tokens for ${saved.name} could not be saved — the new token serves this turn only`)
+              })
+              await setOAuthReconnectFlag(saved, false)
+              headers = { authorization: `Bearer ${active.accessToken}` }
+              cacheTag = `oauth:${personKeyFromEmail(email).slice(0, 8)}:${active.expiresAt ?? active.connectedAt}`
+            } catch (reason) {
+              if (reason instanceof OAuthTokenError && (reason.status === 400 || reason.status === 401)) {
+                console.error(`[chat] OAuth refresh for ${saved.name} was rejected by the provider (${reason.oauthError ?? 'no error code'}) — marking it needs-reconnect in Settings`)
+                await markMcpOAuthNeedsReconnect(email, saved.url)
+                await setOAuthReconnectFlag(saved, true)
+              } else {
+                console.error(`[chat] OAuth refresh for ${saved.name} could not reach the provider — skipping it for this turn, the next turn retries`)
+              }
+              skip = true
+            }
+          }
+        }
+      }
+      if (!headers && !skip && saved.tokenRef && email) {
+        const token = await getMcpToken(email, saved.url)
+        if (token) {
+          headers = { authorization: `Bearer ${token}` }
+          cacheTag = saved.tokenRef
+        } else {
+          console.error(`[chat] saved MCP server ${saved.name} carries a token ref that could not be read — connecting without it`)
+        }
+      }
+      if (skip) continue
+      configs.push({ slug, name: saved.name, url: saved.url, ...(headers ? { headers } : {}), ...(cacheTag ? { cacheTag } : {}) })
+    }
+    return configs
+  }
+  let savedConfigs = await buildSavedServerConfigs(new Set())
+  let registry = await getToolRegistry([...serverConfigs, ...savedConfigs])
+  // OAuth 401 recovery: an OAuth server that was configured for this
+  // build but did not make it into the registry may be holding an
+  // access token the provider has stopped accepting early (revoked
+  // or rotated — its recorded expiry is only the provider's claim).
+  // Attempt ONE refresh and ONE rebuild before writing the server
+  // off for this turn; the refresh path above owns the logging and
+  // the needs-reconnect marking when the refresh itself is rejected.
+  const missingOAuth = savedServers.filter((saved) => {
+    if (!saved.oauthRef) return false
+    const config = savedConfigs.find((candidate) => candidate.url === saved.url)
+    if (!config) return false
+    return !registry.clients.has(config.slug)
+  })
+  if (missingOAuth.length) {
+    savedConfigs = await buildSavedServerConfigs(new Set(missingOAuth.map((saved) => saved.url)))
+    registry = await getToolRegistry([...serverConfigs, ...savedConfigs])
+  }
   const openAiTools = registry.openAiTools
 
   const isSnapshotTurn = (messages.at(-1)?.content ?? '').startsWith('[Snapshot]')

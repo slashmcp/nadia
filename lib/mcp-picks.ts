@@ -19,9 +19,13 @@
  * (authToken below — GitHub above all) connect with a static personal
  * token the visitor pastes into Settings, stored encrypted and sent
  * as an Authorization bearer (lib/secrets.ts); the token never goes
- * in chat. The rest ask the visitor to sign in with the service
- * (OAuth) when they connect, and that sign-in cannot be completed
- * from Nadia yet — those picks say so in their note.
+ * in chat. Sign-in servers (oauth below) connect with an OAuth 2.1 +
+ * PKCE flow Nadia runs from Settings (lib/mcp-oauth.ts): the visitor
+ * taps Connect, approves on the service's own page, and the minted
+ * tokens land in the same encrypted store. Two picks — Slack and
+ * Asana — offer no dynamic client registration (probed Dec 15,
+ * 2026), so they still need an app pre-registered with the service
+ * before any sign-in can work; their notes say so plainly.
  */
 export interface McpPick {
   /** Display name — also the name saved into the person's profile. */
@@ -37,15 +41,17 @@ export interface McpPick {
   installHint?: string
   /** Plain-words caveat shown with the pick (usually the sign-in reality). */
   note?: string
-  /** True when the server accepts a static bearer token the person pastes in Settings (as opposed to an OAuth sign-in Nadia cannot complete). */
+  /** True when the server accepts a static bearer token the person pastes in Settings (as opposed to an OAuth sign-in). */
   authToken?: boolean
+  /** True when the server connects with an OAuth sign-in the person completes from Settings (its provider offers dynamic client registration — probed Dec 15, 2026). */
+  oauth?: boolean
   /** Token picks only: one line shown with the Settings token field — what token to create, with what access. */
   tokenGuidance?: string
   /** Token picks only: where the person creates the token. */
   tokenLink?: string
 }
 
-const SIGN_IN_NOTE = 'Asks you to sign in with the service when it connects — that sign-in is not wired up in Nadia yet, so it may not connect until it is.'
+const SIGN_IN_NOTE = 'Connects with a sign-in: add it here, then tap Connect on its row and approve it on the service’s own page.'
 
 export const MCP_PICKS: McpPick[] = [
   {
@@ -74,6 +80,7 @@ export const MCP_PICKS: McpPick[] = [
     kind: 'remote',
     url: 'https://mcp.notion.com/mcp',
     note: SIGN_IN_NOTE,
+    oauth: true,
   },
   {
     name: 'Linear',
@@ -82,6 +89,7 @@ export const MCP_PICKS: McpPick[] = [
     kind: 'remote',
     url: 'https://mcp.linear.app/mcp',
     note: SIGN_IN_NOTE,
+    oauth: true,
   },
   {
     name: 'Slack',
@@ -89,7 +97,7 @@ export const MCP_PICKS: McpPick[] = [
     link: 'https://docs.slack.dev/',
     kind: 'remote',
     url: 'https://mcp.slack.com/mcp',
-    note: 'Needs a Slack app your workspace admin approves first — the most involved setup on this list, and its sign-in is not wired up in Nadia yet.',
+    note: 'Needs a Slack app your workspace admin approves first — Slack offers no automatic sign-in registration, so it cannot connect through Nadia yet.',
   },
   {
     name: 'Sentry',
@@ -98,6 +106,7 @@ export const MCP_PICKS: McpPick[] = [
     kind: 'remote',
     url: 'https://mcp.sentry.dev/mcp',
     note: SIGN_IN_NOTE,
+    oauth: true,
   },
   {
     name: 'Stripe',
@@ -139,6 +148,7 @@ export const MCP_PICKS: McpPick[] = [
     kind: 'remote',
     url: 'https://mcp.figma.com/mcp',
     note: SIGN_IN_NOTE,
+    oauth: true,
   },
   {
     name: 'Cloudflare',
@@ -157,7 +167,8 @@ export const MCP_PICKS: McpPick[] = [
     link: 'https://registry.modelcontextprotocol.io/v0/servers/io.github.upstash/context7',
     kind: 'remote',
     url: 'https://mcp.context7.com/mcp',
-    note: 'Works best with a free Context7 API key, which the add-form cannot carry yet.',
+    note: SIGN_IN_NOTE,
+    oauth: true,
   },
   {
     name: 'Asana',
@@ -165,7 +176,7 @@ export const MCP_PICKS: McpPick[] = [
     link: 'https://developers.asana.com/',
     kind: 'remote',
     url: 'https://mcp.asana.com/v2/mcp',
-    note: 'Needs an Asana app registered for sign-in first — its sign-in is not wired up in Nadia yet.',
+    note: 'Needs an Asana app registered for sign-in first — Asana offers no automatic sign-in registration, so it cannot connect through Nadia yet.',
   },
   {
     name: 'Atlassian',
@@ -174,6 +185,7 @@ export const MCP_PICKS: McpPick[] = [
     kind: 'remote',
     url: 'https://mcp.atlassian.com/v2/mcp',
     note: SIGN_IN_NOTE,
+    oauth: true,
   },
   {
     name: 'Memory',
@@ -217,9 +229,11 @@ export function mcpPicksPromptBlock(): string {
       token = ` This one connects with a token, not a sign-in: the card adds the server, and then the token itself goes into Settings — never this chat, and you must never ask for it here. Tell them GitHub wants a fine-grained personal access token with read-only repository access (Contents, Issues, Pull requests, and Metadata set to Read), and carry the creation link as a link option: Create a GitHub token -> ${pick.tokenLink}. Until the token is in Settings, GitHub is saved but cannot connect — say so plainly, and say what it unlocks once it can: you reading their repositories, issues, and pull requests directly.`
     } else if (pick.authToken) {
       token = ` This one connects with a token pasted into Settings — never this chat, and you must never ask for it here; until the token is there, the server is saved but cannot connect.`
+    } else if (pick.oauth) {
+      token = ` This one connects with a sign-in: the card adds the server, and then they tap Connect in Settings and approve it on the service's own page. A sign-in never happens in this chat and you cannot run it for them — say exactly that, and that once they have connected it in Settings, its tools are yours to call.`
     }
     return `- ${pick.name} — ${pick.description} To add it for them, end with [SETTING: mcpServer = ${pick.name} | ${pick.url}]. More about it: ${pick.link}.${note}${token}`
   })
   const localLine = local.map((pick) => `${pick.name} — ${pick.description} Install: ${pick.installHint}; more: ${pick.link}`).join('\n')
-  return `\n\n## MCP servers you can offer (the pick list)\nWhen a visitor wants to add an MCP server but has no URL in hand — in the interview or in conversation — do not leave them at a blank name-and-URL ask: offer picks from this list. In speech, name at most three that fit their goal, each with its one-line description; offer more only if they ask. If they pick one of the hosted servers below, set it with the exact [SETTING: mcpServer = ...] line given for it. Be honest about how each one connects: token-based picks (marked in their lines) connect once the person pastes that server's token into Settings — a token never goes in this chat and you never ask for one here; picks that need a sign-in with the service cannot connect yet, because that sign-in is not wired up in you — say so plainly rather than promising they will work. DeepWiki needs nothing and works today. Never invent a server, a URL, or a capability that is not on this list.\n${lines.join('\n')}\nThree more picks run on the person's own computer, so they cannot be added through you — mention them only if the person asks about local tools:\n${localLine}`
+  return `\n\n## MCP servers you can offer (the pick list)\nWhen a visitor wants to add an MCP server but has no URL in hand — in the interview or in conversation — do not leave them at a blank name-and-URL ask: offer picks from this list. In speech, name at most three that fit their goal, each with its one-line description; offer more only if they ask. If they pick one of the hosted servers below, set it with the exact [SETTING: mcpServer = ...] line given for it. Be honest about how each one connects: token-based picks (marked in their lines) connect once the person pastes that server's token into Settings — a token never goes in this chat and you never ask for one here; sign-in picks (marked in their lines) connect when the person taps Connect in Settings and approves on the service's own page — the sign-in never happens in this chat; two picks (Slack and Asana, marked in their lines) cannot connect yet, because those services require an app registered with them first — say so plainly rather than promising they will work. DeepWiki needs nothing and works today. Never invent a server, a URL, or a capability that is not on this list.\n${lines.join('\n')}\nThree more picks run on the person's own computer, so they cannot be added through you — mention them only if the person asks about local tools:\n${localLine}`
 }

@@ -15,10 +15,13 @@ import {
 import {
   SecretsNotConfiguredError,
   SecretsWriteError,
+  clearMcpOAuth,
   clearMcpToken,
   clearPersonKey,
+  getMcpOAuthStatus,
   getPersonKey,
   personHasKey,
+  probeMcpOAuth,
   probeMcpToken,
   probePersonKey,
   saveMcpToken,
@@ -317,6 +320,12 @@ export async function GET() {
   // (and Nadia's "cannot connect yet" honesty) tells the truth.
   const probedTokens = profile.mcpServers.filter((server) => server.tokenRef)
   const tokenStates = await Promise.all(probedTokens.map((server) => probeMcpToken(email, server.url)))
+  // The same reconcile for MCP OAuth connections: a connection whose
+  // token record is provably not in the secrets store shows as
+  // disconnected, and one whose refresh has failed shows its
+  // needs-reconnect state — Settings tells the truth either way.
+  const probedOAuth = profile.mcpServers.filter((server) => server.oauthRef)
+  const oauthStates = await Promise.all(probedOAuth.map((server) => probeMcpOAuth(email, server.url)))
 
   probedKeys.forEach(([kind], index) => {
     if (keyStates[index] === 'undecryptable') {
@@ -328,8 +337,13 @@ export async function GET() {
       console.error(`[profile] key present but undecryptable: mcp token for ${server.name}`)
     }
   })
+  probedOAuth.forEach((server, index) => {
+    if (oauthStates[index] === 'undecryptable') {
+      console.error(`[profile] key present but undecryptable: mcp oauth for ${server.name}`)
+    }
+  })
 
-  if (keyStates.includes('unknown') || tokenStates.includes('unknown')) {
+  if (keyStates.includes('unknown') || tokenStates.includes('unknown') || oauthStates.includes('unknown')) {
     console.error('[profile] secrets read failed — refs preserved (state: unreadable)')
   } else {
     let reconciled = false
@@ -339,6 +353,24 @@ export async function GET() {
     probedTokens.forEach((server, index) => {
       if (tokenStates[index] === 'absent') { server.tokenRef = null; reconciled = true }
     })
+    probedOAuth.forEach((server, index) => {
+      if (oauthStates[index] === 'absent') {
+        server.oauthRef = null
+        server.oauthAccount = null
+        server.oauthNeedsReconnect = false
+        reconciled = true
+      }
+    })
+    // Sync the needs-reconnect flag from the stored records that
+    // remain — a refresh failure in chat flips it there, and this is
+    // where Settings learns about it.
+    for (const server of probedOAuth) {
+      if (!server.oauthRef) continue
+      const status = await getMcpOAuthStatus(email, server.url)
+      if (status === null) continue
+      const needs = status === 'needs-reconnect'
+      if (server.oauthNeedsReconnect !== needs) { server.oauthNeedsReconnect = needs; reconciled = true }
+    }
     if (reconciled) await savePersonProfile(email, profile)
   }
 
@@ -447,6 +479,11 @@ export async function PUT(request: Request) {
   // is stored, so a rejected field can never strand a written token
   // without its ref, and a failed token write fails the whole save.
   const mcpTokenOps: { url: string; action: 'save' | 'clear'; rawToken?: string }[] = []
+  // OAuth connections follow the same discipline: the only client
+  // operation is an explicit null (Disconnect) — connecting happens
+  // through the sign-in flow, never through this route, and a
+  // client-sent oauthRef is never trusted.
+  const mcpOAuthOps: { url: string; action: 'clear' }[] = []
   if ('mcpServers' in fields) {
     if (!Array.isArray(fields.mcpServers) || fields.mcpServers.length > 16) return badRequest('MCP servers must be a list of up to 16 servers.')
     const storedByUrl = new Map(next.mcpServers.map((server) => [server.url, server]))
@@ -467,6 +504,20 @@ export async function PUT(request: Request) {
       seen.add(parsed.toString())
       const normalized = parsed.toString()
       let tokenRef = storedByUrl.get(normalized)?.tokenRef ?? null
+      const storedEntry = storedByUrl.get(normalized)
+      let oauthRef = storedEntry?.oauthRef ?? null
+      let oauthAccount = storedEntry?.oauthAccount ?? null
+      let oauthNeedsReconnect = storedEntry?.oauthNeedsReconnect ?? false
+      if ('oauth' in item) {
+        if (item.oauth === null) {
+          mcpOAuthOps.push({ url: normalized, action: 'clear' })
+          oauthRef = null
+          oauthAccount = null
+          oauthNeedsReconnect = false
+        } else {
+          return badRequest('A server sign-in can only be disconnected here — connecting happens through its Connect button.')
+        }
+      }
       if ('token' in item) {
         if (item.token === null) {
           mcpTokenOps.push({ url: normalized, action: 'clear' })
@@ -482,12 +533,14 @@ export async function PUT(request: Request) {
           return badRequest('A server token must be text or null.')
         }
       }
-      servers.push({ name, url: normalized, addedAt: typeof item.addedAt === 'string' && item.addedAt ? item.addedAt : new Date().toISOString(), tokenRef })
+      servers.push({ name, url: normalized, addedAt: typeof item.addedAt === 'string' && item.addedAt ? item.addedAt : new Date().toISOString(), tokenRef, oauthRef, oauthAccount, oauthNeedsReconnect })
     }
-    // A server dropped from the list loses its token too — a secret
-    // must not outlive the connection it belonged to.
+    // A server dropped from the list loses its token and its OAuth
+    // connection too — a secret must not outlive the connection it
+    // belonged to.
     for (const stored of next.mcpServers) {
       if (!seen.has(stored.url) && stored.tokenRef) mcpTokenOps.push({ url: stored.url, action: 'clear' })
+      if (!seen.has(stored.url) && stored.oauthRef) mcpOAuthOps.push({ url: stored.url, action: 'clear' })
     }
     next.mcpServers = servers
     next.mcpTools = servers.map((server) => server.name)
@@ -528,6 +581,13 @@ export async function PUT(request: Request) {
     try {
       if (op.action === 'save') await saveMcpToken(email, op.url, op.rawToken as string)
       else await clearMcpToken(email, op.url)
+    } catch (reason) {
+      return keyStorageError(reason)
+    }
+  }
+  for (const op of mcpOAuthOps) {
+    try {
+      await clearMcpOAuth(email, op.url)
     } catch (reason) {
       return keyStorageError(reason)
     }

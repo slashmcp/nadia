@@ -66,6 +66,10 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
   const [mcpTokenInput, setMcpTokenInput] = useState('')
   const [mcpTokenEdits, setMcpTokenEdits] = useState<Record<string, string>>({})
   const [mcpTokenClears, setMcpTokenClears] = useState<string[]>([])
+  const [mcpOAuthClears, setMcpOAuthClears] = useState<string[]>([])
+  const [oauthBusyUrl, setOAuthBusyUrl] = useState('')
+  const [oauthError, setOAuthError] = useState('')
+  const [oauthNote, setOAuthNote] = useState('')
   const mcpTokenRef = useRef<HTMLInputElement>(null)
   const [customVoiceInput, setCustomVoiceInput] = useState('')
   const [saveState, setSaveState] = useState<SaveState>('idle')
@@ -98,6 +102,23 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
     setMcpTokenInput('')
     setMcpTokenEdits({})
     setMcpTokenClears([])
+    setMcpOAuthClears([])
+    setOAuthBusyUrl('')
+    setOAuthError('')
+    setOAuthNote('')
+    // Landing back from a sign-in (the OAuth callback redirects here
+    // with the outcome in the URL): say plainly what happened, then
+    // scrub the parameters so a reload does not repeat the note.
+    const landing = new URLSearchParams(window.location.search)
+    const landed = landing.get('mcpOAuth')
+    if (landed) {
+      const landedServer = landing.get('server') || 'That server'
+      if (landed === 'connected') setOAuthNote(`${landedServer} is connected.`)
+      else if (landed === 'denied') setOAuthError('The sign-in was cancelled at the service — nothing was connected.')
+      else if (landed === 'expired') setOAuthError('That sign-in link expired — tap Connect to try again.')
+      else setOAuthError('The sign-in did not finish — tap Connect to try again.')
+      window.history.replaceState(null, '', window.location.pathname)
+    }
     setCustomVoiceInput('')
     void (async () => {
       try {
@@ -150,6 +171,9 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
       if (server.token) entry.token = server.token
       else if (edit) entry.token = edit
       else if (mcpTokenClears.includes(server.url)) entry.token = null
+      // Disconnecting a sign-in rides as an explicit null, exactly
+      // like a token removal; the tokens are deleted server-side.
+      if (mcpOAuthClears.includes(server.url)) entry.oauth = null
       return entry
     })
     const patch: Record<string, unknown> = {
@@ -185,6 +209,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
       setMcpTokenInput('')
       setMcpTokenEdits({})
       setMcpTokenClears([])
+      setMcpOAuthClears([])
       if (typeof data.memoryMd === 'string') setMemoryMd(data.memoryMd)
       setSimliKeyInput('')
       setOtariKeyInput('')
@@ -203,7 +228,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
       setSaveState('error')
       setSaveError(reason instanceof Error ? reason.message : 'Could not save your settings.')
     }
-  }, [profile, saveState, simliKeyInput, otariKeyInput, elevenlabsKeyInput, openaiKeyInput, geminiKeyInput, anthropicKeyInput, clearSimliKey, clearOtariKey, clearElevenlabsKey, clearOpenaiKey, clearGeminiKey, clearAnthropicKey, mcpServers, mcpTokenEdits, mcpTokenClears])
+  }, [profile, saveState, simliKeyInput, otariKeyInput, elevenlabsKeyInput, openaiKeyInput, geminiKeyInput, anthropicKeyInput, clearSimliKey, clearOtariKey, clearElevenlabsKey, clearOpenaiKey, clearGeminiKey, clearAnthropicKey, mcpServers, mcpTokenEdits, mcpTokenClears, mcpOAuthClears])
 
   const addMcpServer = useCallback(() => {
     const name = mcpName.trim()
@@ -211,12 +236,38 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
     if (!name || !url || mcpServers.length >= 16) return
     if (mcpServers.some((server) => server.url === url)) { setMcpName(''); setMcpUrl(''); setMcpTokenInput(''); return }
     const token = mcpTokenInput.trim()
-    setMcpServers((current) => [...current, { name, url, addedAt: new Date().toISOString(), tokenRef: null, ...(token ? { token } : {}) }])
+    setMcpServers((current) => [...current, { name, url, addedAt: new Date().toISOString(), tokenRef: null, oauthRef: null, oauthAccount: null, oauthNeedsReconnect: false, ...(token ? { token } : {}) }])
     setMcpName('')
     setMcpUrl('')
     setMcpTokenInput('')
     setSaveState('idle')
   }, [mcpName, mcpUrl, mcpTokenInput, mcpServers])
+
+  // Connect (or Reconnect) a sign-in server: ask the start route for
+  // the provider's authorize URL and hand the browser to it. The
+  // provider's page is where the person approves; the callback lands
+  // them back here with the connection made (or a plain note why
+  // not). A server whose provider offers no automatic registration
+  // answers 422 and its message is shown as-is — honest, not faked.
+  const connectOAuth = useCallback(async (server: { name: string; url: string }) => {
+    if (oauthBusyUrl) return
+    setOAuthBusyUrl(server.url)
+    setOAuthError('')
+    setOAuthNote('')
+    try {
+      const response = await fetch('/api/mcp-oauth/start', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: server.name, url: server.url }),
+      })
+      const data = await response.json()
+      if (!response.ok || !data.authorizeUrl) throw new Error(data.error || 'Could not start that sign-in.')
+      window.location.href = data.authorizeUrl as string
+    } catch (reason) {
+      setOAuthBusyUrl('')
+      setOAuthError(reason instanceof Error ? reason.message : 'Could not start that sign-in.')
+    }
+  }, [oauthBusyUrl])
 
   // The add form's token field follows the URL: when it matches a
   // token-based pick (typed by hand or filled by tapping the pick),
@@ -491,6 +542,8 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
             <div className="env-row">
               <span className="env-key" id="settings-mcp-key">MCP_SERVERS</span>
               <div className="env-value" aria-labelledby="settings-mcp-key">
+                {oauthNote && <p className="settings-note">{oauthNote}</p>}
+                {oauthError && <p className="settings-note settings-note-error" role="alert">{oauthError}</p>}
                 {mcpServers.length === 0 ? (
                   <span className="env-state">none</span>
                 ) : (
@@ -498,7 +551,9 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                     {mcpServers.map((server) => {
                       const pick = pickForUrl(server.url)
                       const clearing = mcpTokenClears.includes(server.url)
+                      const oauthClearing = mcpOAuthClears.includes(server.url)
                       const showToken = Boolean(server.token) || Boolean(server.tokenRef) || Boolean(pick?.authToken)
+                      const showOAuth = Boolean(pick?.oauth) || Boolean(server.oauthRef)
                       return (
                         <li key={server.url} className="env-mcp-item">
                           <span className="env-mono">{server.name} = {server.url}</span>
@@ -539,6 +594,39 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                               )}
                             </div>
                           )}
+                          {showOAuth && (
+                            <div className="env-mcp-token">
+                              {server.oauthRef && !oauthClearing ? (
+                                <>
+                                  <span className="env-state">
+                                    {server.oauthNeedsReconnect
+                                      ? 'sign-in expired — reconnect to use it'
+                                      : `connected${server.oauthAccount ? ` as ${server.oauthAccount}` : ''} with a sign-in`}
+                                  </span>
+                                  {server.oauthNeedsReconnect ? (
+                                    <button className="settings-link-button" type="button" disabled={oauthBusyUrl === server.url} onClick={() => void connectOAuth(server)}>
+                                      {oauthBusyUrl === server.url ? 'Opening…' : 'Reconnect'}
+                                    </button>
+                                  ) : (
+                                    <button className="settings-link-button" type="button" onClick={() => { setMcpOAuthClears((current) => [...current, server.url]); setSaveState('idle') }}>Disconnect</button>
+                                  )}
+                                </>
+                              ) : oauthClearing ? (
+                                <>
+                                  <span className="env-state">sign-in will be disconnected on save</span>
+                                  <button className="settings-link-button" type="button" onClick={() => { setMcpOAuthClears((current) => current.filter((url) => url !== server.url)); setSaveState('idle') }}>Keep connection</button>
+                                </>
+                              ) : (
+                                <>
+                                  <span className="env-state">not connected — sign in to use it</span>
+                                  <button className="settings-link-button" type="button" disabled={oauthBusyUrl === server.url} onClick={() => void connectOAuth(server)}>
+                                    {oauthBusyUrl === server.url ? 'Opening…' : 'Connect'}
+                                  </button>
+                                  {pick?.oauth && <p className="env-hint">You approve the connection on {pick.name}&rsquo;s own page — Nadia never sees your password.</p>}
+                                </>
+                              )}
+                            </div>
+                          )}
                         </li>
                       )
                     })}
@@ -565,6 +653,9 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                   value={mcpUrl}
                   onChange={(event) => setMcpUrl(event.target.value)}
                 />
+                {formPick?.oauth && (
+                  <p className="env-hint">{formPick.name} connects with a sign-in: add it, then tap Connect on its row — you approve on {formPick.name}&rsquo;s own page.</p>
+                )}
                 {formTokenPick && (
                   <>
                     <input
@@ -602,7 +693,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                             }}
                           >
                             <span className="env-mono">{pick.name}</span>
-                            <span className="env-mcp-pick-desc">{pick.description}{pick.authToken ? ' Connects with a token you paste here in Settings.' : ''}</span>
+                            <span className="env-mcp-pick-desc">{pick.description}{pick.authToken ? ' Connects with a token you paste here in Settings.' : pick.oauth ? ' Connects with a sign-in — tap Connect here in Settings.' : ''}</span>
                           </button>
                         ) : (
                           <a className="env-mcp-pick" href={pick.link} target="_blank" rel="noreferrer">
@@ -613,7 +704,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                       </li>
                     ))}
                   </ul>
-                  <p className="env-hint">Token-based picks connect with a token pasted here in Settings — stored encrypted, never typed in chat. The rest ask for a sign-in that is not wired up yet. DeepWiki works right away.</p>
+                  <p className="env-hint">Token-based picks connect with a token pasted here in Settings — stored encrypted, never typed in chat. Sign-in picks connect with the Connect button on their row. Slack and Asana cannot connect yet — they need an app registered with the service first. DeepWiki works right away.</p>
                 </div>
               </div>
               <p className="env-hint">Remote https servers she can call from chat.</p>

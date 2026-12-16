@@ -41,7 +41,7 @@ export class SecretsWriteError extends Error {
   }
 }
 
-interface StoredKey {
+export interface StoredKey {
   ciphertext: string
   iv: string
   savedAt: string
@@ -64,9 +64,26 @@ interface SecretsFile {
    * profile.
    */
   mcpTokens: Record<string, StoredKey>
+  /**
+   * Per-server MCP OAuth connections, keyed by the same URL slot as
+   * mcpTokens. Each entry encrypts one JSON McpOAuthTokens record —
+   * the access + refresh tokens a sign-in minted, their expiry, and
+   * the token endpoint + client that produced them, so a refresh
+   * never needs discovery again. Files written before this field
+   * existed parse with an empty map.
+   */
+  mcpOAuth: Record<string, StoredKey>
+  /**
+   * In-flight OAuth sign-ins, keyed by the hash of the flow's state
+   * value. Each entry encrypts one JSON McpOAuthPending record (the
+   * PKCE verifier and the client/endpoint captured at start). A
+   * pending entry is single-use: the callback takes (reads + deletes)
+   * it, and entries older than the flow's lifetime are dropped.
+   */
+  mcpOAuthPending: Record<string, StoredKey>
 }
 
-const EMPTY_SECRETS_FILE: SecretsFile = { version: 1, simli: null, otari: null, elevenlabs: null, openai: null, gemini: null, anthropic: null, mcpTokens: {} }
+const EMPTY_SECRETS_FILE: SecretsFile = { version: 1, simli: null, otari: null, elevenlabs: null, openai: null, gemini: null, anthropic: null, mcpTokens: {}, mcpOAuth: {}, mcpOAuthPending: {} }
 
 const SECRETS_FILE = 'secrets.json'
 const IV_BYTES = 12
@@ -119,6 +136,26 @@ function decryptValue(key: Buffer, stored: StoredKey): string | null {
 }
 
 /**
+ * Encrypt one text value under the master key, for the rare secret
+ * that does not live in a person's secrets file — today only the
+ * per-server OAuth client registrations (lib/mcp-oauth.ts), which
+ * belong to a server, not a person. Null when no master key is
+ * configured. The caller owns where the StoredKey is kept.
+ */
+export function encryptSecretText(plaintext: string): StoredKey | null {
+  const key = masterKey()
+  if (!key) return null
+  return encryptValue(key, plaintext)
+}
+
+/** Decrypt a value produced by encryptSecretText. Null when it does not open. */
+export function decryptSecretText(stored: StoredKey): string | null {
+  const key = masterKey()
+  if (!key) return null
+  return decryptValue(key, stored)
+}
+
+/**
  * Parse a secrets file, or return null when the text is not JSON at
  * all. A file that parses but carries malformed entries normalizes
  * those entries to empty slots (the historical behaviour); only a
@@ -147,6 +184,17 @@ function tryParseSecretsFile(text: string): SecretsFile | null {
       if (Object.keys(mcpTokens).length >= 32) break
     }
   }
+  const entryMap = (candidate: unknown, cap: number): Record<string, StoredKey> => {
+    const map: Record<string, StoredKey> = {}
+    if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+      for (const [slot, item] of Object.entries(candidate)) {
+        const stored = entry(item)
+        if (stored) map[slot] = stored
+        if (Object.keys(map).length >= cap) break
+      }
+    }
+    return map
+  }
   return {
     version: 1,
     simli: entry(value.simli),
@@ -156,6 +204,8 @@ function tryParseSecretsFile(text: string): SecretsFile | null {
     gemini: entry(value.gemini),
     anthropic: entry(value.anthropic),
     mcpTokens,
+    mcpOAuth: entryMap(value.mcpOAuth, 32),
+    mcpOAuthPending: entryMap(value.mcpOAuthPending, 16),
   }
 }
 
@@ -321,9 +371,19 @@ export async function clearPersonKey(email: string, kind: PersonKeyKind): Promis
 // never in a response, header echo, error, or log.
 // ---------------------------------------------------------------------------
 
+/**
+ * Slot key for one server inside the secrets file (and for its
+ * OAuth client registration file) — a hash of the server's URL, so
+ * the pairing is never carried in the clear and the slot stays
+ * stable across saves.
+ */
+export function mcpServerSlot(url: string): string {
+  return createHash('sha256').update(url.trim()).digest('hex').slice(0, 32)
+}
+
 /** Slot key for one server's token inside the secrets file. */
 function mcpTokenSlot(url: string): string {
-  return createHash('sha256').update(url.trim()).digest('hex').slice(0, 32)
+  return mcpServerSlot(url)
 }
 
 /** Whether a token for this server is on file for the person. Mirrors personHasKey's semantics. */
@@ -383,4 +443,251 @@ export async function clearMcpToken(email: string, url: string): Promise<void> {
   delete next[slot]
   file.mcpTokens = next
   await writeSecretsFile(email, file)
+}
+
+// ---------------------------------------------------------------------------
+// Per-server MCP OAuth connections. Where a pasted token is a static
+// secret the person hands over, an OAuth connection is minted by a
+// sign-in on the provider's own page (lib/mcp-oauth.ts runs the
+// flow); what lands here is the resulting token record, encrypted as
+// one JSON value under the server's URL slot — the same discipline
+// as mcpTokens: masked ref in the profile, decrypted only into a
+// local variable for the outbound MCP request or a refresh, never
+// in a response, header echo, error, or log. The tri-state probes
+// protect OAuth refs exactly like token refs: only a proven-absent
+// slot may clear a connection's display ref.
+// ---------------------------------------------------------------------------
+
+/** How the client authenticates to the token endpoint — chosen at registration time from what the provider supports. */
+export type McpOAuthTokenAuthMethod = 'none' | 'client_secret_post' | 'client_secret_basic'
+
+/** One server's OAuth token record — the JSON encrypted into the mcpOAuth slot. */
+export interface McpOAuthTokens {
+  accessToken: string
+  refreshToken: string | null
+  /** ISO timestamp the access token stops working, or null when the provider gave no expiry. */
+  expiresAt: string | null
+  tokenType: string
+  scope: string | null
+  /** Where refresh exchanges go — captured at connect time, so a refresh never needs discovery again. */
+  tokenEndpoint: string
+  clientId: string
+  /** The dynamic-registration client secret, when the provider made this a confidential client (Figma does). Null for public clients. */
+  clientSecret: string | null
+  tokenAuthMethod: McpOAuthTokenAuthMethod
+  /** Display label for the connected account (an email or name the provider returned), when it gave one. Never used for anything but display. */
+  accountLabel: string | null
+  /** 'needs-reconnect' once a refresh has failed — Settings shows Reconnect and chat skips the server, loudly. */
+  status: 'connected' | 'needs-reconnect'
+  connectedAt: string
+}
+
+/** One in-flight sign-in — the JSON encrypted into the mcpOAuthPending slot keyed by the state hash. */
+export interface McpOAuthPending {
+  verifier: string
+  serverUrl: string
+  serverName: string
+  clientId: string
+  clientSecret: string | null
+  tokenAuthMethod: McpOAuthTokenAuthMethod
+  tokenEndpoint: string
+  scope: string | null
+  redirectUri: string
+  createdAt: string
+}
+
+const OAUTH_PENDING_TTL_MS = 15 * 60 * 1000
+
+function parseOAuthTokens(raw: string | null): McpOAuthTokens | null {
+  if (!raw) return null
+  try {
+    const value = JSON.parse(raw) as Partial<McpOAuthTokens>
+    if (!value || typeof value !== 'object') return null
+    if (typeof value.accessToken !== 'string' || !value.accessToken) return null
+    if (typeof value.tokenEndpoint !== 'string' || !value.tokenEndpoint) return null
+    if (typeof value.clientId !== 'string' || !value.clientId) return null
+    return {
+      accessToken: value.accessToken,
+      refreshToken: typeof value.refreshToken === 'string' && value.refreshToken ? value.refreshToken : null,
+      expiresAt: typeof value.expiresAt === 'string' && value.expiresAt ? value.expiresAt : null,
+      tokenType: typeof value.tokenType === 'string' && value.tokenType ? value.tokenType : 'Bearer',
+      scope: typeof value.scope === 'string' && value.scope ? value.scope : null,
+      tokenEndpoint: value.tokenEndpoint,
+      clientId: value.clientId,
+      clientSecret: typeof value.clientSecret === 'string' && value.clientSecret ? value.clientSecret : null,
+      tokenAuthMethod: value.tokenAuthMethod === 'client_secret_post' || value.tokenAuthMethod === 'client_secret_basic' ? value.tokenAuthMethod : 'none',
+      accountLabel: typeof value.accountLabel === 'string' && value.accountLabel ? value.accountLabel.slice(0, 120) : null,
+      status: value.status === 'needs-reconnect' ? 'needs-reconnect' : 'connected',
+      connectedAt: typeof value.connectedAt === 'string' ? value.connectedAt : '',
+    }
+  } catch {
+    return null
+  }
+}
+
+/** The parsed OAuth record a secrets file holds for one server: the record, 'undecryptable', or null when the slot is empty. */
+function readOAuthRecord(file: SecretsFile, url: string, key: Buffer): McpOAuthTokens | 'undecryptable' | null {
+  const stored = file.mcpOAuth[mcpServerSlot(url)]
+  if (!stored) return null
+  const parsed = parseOAuthTokens(decryptValue(key, stored))
+  return parsed ?? 'undecryptable'
+}
+
+/**
+ * The person's OAuth token record for one server, or null when none
+ * is on file or it cannot be read. Lives only in local variables for
+ * the duration of one MCP connection or refresh.
+ */
+export async function getMcpOAuth(email: string, url: string): Promise<McpOAuthTokens | null> {
+  const key = masterKey()
+  if (!email || !url || !key) return null
+  const file = await readSecretsFile(email)
+  if (!file) return null
+  const record = readOAuthRecord(file, url, key)
+  return record === 'undecryptable' ? null : record
+}
+
+/**
+ * Encrypt and store one server's OAuth token record. Same throwing
+ * contract as saveMcpToken — a connect or refresh that did not
+ * persist is a visible error, never a silent success.
+ */
+export async function saveMcpOAuth(email: string, url: string, record: McpOAuthTokens): Promise<void> {
+  const key = masterKey()
+  if (!blobConfigured() || !key) throw new SecretsNotConfiguredError()
+  const file = (await readSecretsFile(email)) ?? { ...EMPTY_SECRETS_FILE }
+  file.mcpOAuth = { ...file.mcpOAuth, [mcpServerSlot(url)]: encryptValue(key, JSON.stringify(record)) }
+  await writeSecretsFile(email, file)
+}
+
+/** Remove one server's OAuth connection. Same throwing contract as clearMcpToken. */
+export async function clearMcpOAuth(email: string, url: string): Promise<void> {
+  if (!blobConfigured()) throw new SecretsNotConfiguredError()
+  const file = await readSecretsFile(email)
+  const slot = mcpServerSlot(url)
+  if (!file || !file.mcpOAuth[slot]) return
+  const next = { ...file.mcpOAuth }
+  delete next[slot]
+  file.mcpOAuth = next
+  await writeSecretsFile(email, file)
+}
+
+/**
+ * Probe one server's OAuth slot for reconciliation — probeMcpToken's
+ * contract, for OAuth connections. A slot whose ciphertext opens but
+ * no longer parses as a token record counts as 'undecryptable': the
+ * connection is broken, not absent, and its ref must stay.
+ */
+export async function probeMcpOAuth(email: string, url: string): Promise<SecretSlotState> {
+  const key = masterKey()
+  if (!email || !url || !key) return 'unknown'
+  const read = await readSecrets(email)
+  if (read.state === 'unreadable') return 'unknown'
+  if (read.state === 'absent') return 'absent'
+  const record = readOAuthRecord(read.file, url, key)
+  if (record === null) return 'absent'
+  if (record === 'undecryptable') return 'undecryptable'
+  return 'present'
+}
+
+/** A connected server's status flag, without exposing any token material. Null when no readable record exists. */
+export async function getMcpOAuthStatus(email: string, url: string): Promise<'connected' | 'needs-reconnect' | null> {
+  const record = await getMcpOAuth(email, url)
+  return record ? record.status : null
+}
+
+/**
+ * Flip a stored OAuth record to 'needs-reconnect' after a failed
+ * refresh. Best-effort and quiet on failure — the caller (chat) has
+ * already logged the failure loudly; this only keeps the stored
+ * state honest so Settings can show Reconnect.
+ */
+export async function markMcpOAuthNeedsReconnect(email: string, url: string): Promise<void> {
+  try {
+    const record = await getMcpOAuth(email, url)
+    if (!record || record.status === 'needs-reconnect') return
+    await saveMcpOAuth(email, url, { ...record, status: 'needs-reconnect' })
+  } catch {
+    // A status that did not persist is retried on the next refresh failure.
+  }
+}
+
+function oauthPendingSlot(state: string): string {
+  return createHash('sha256').update(state).digest('hex').slice(0, 32)
+}
+
+/**
+ * Park one in-flight sign-in (its PKCE verifier + client) under the
+ * hash of its state value. Throws like saveMcpToken — a flow that
+ * cannot be resumed must fail at start, not at the callback.
+ */
+export async function saveMcpOAuthPending(email: string, state: string, pending: McpOAuthPending): Promise<void> {
+  const key = masterKey()
+  if (!blobConfigured() || !key) throw new SecretsNotConfiguredError()
+  const file = (await readSecretsFile(email)) ?? { ...EMPTY_SECRETS_FILE }
+  // Drop expired pendings while we are here — the map stays tiny.
+  const now = Date.now()
+  const kept: Record<string, StoredKey> = {}
+  for (const [slot, stored] of Object.entries(file.mcpOAuthPending)) {
+    const parsed = parseOAuthPending(decryptValue(key, stored))
+    if (parsed && now - Date.parse(parsed.createdAt) < OAUTH_PENDING_TTL_MS) kept[slot] = stored
+  }
+  kept[oauthPendingSlot(state)] = encryptValue(key, JSON.stringify(pending))
+  file.mcpOAuthPending = kept
+  await writeSecretsFile(email, file)
+}
+
+function parseOAuthPending(raw: string | null): McpOAuthPending | null {
+  if (!raw) return null
+  try {
+    const value = JSON.parse(raw) as Partial<McpOAuthPending>
+    if (!value || typeof value !== 'object') return null
+    if (typeof value.verifier !== 'string' || !value.verifier) return null
+    if (typeof value.serverUrl !== 'string' || !value.serverUrl) return null
+    if (typeof value.clientId !== 'string' || !value.clientId) return null
+    if (typeof value.tokenEndpoint !== 'string' || !value.tokenEndpoint) return null
+    if (typeof value.createdAt !== 'string' || !value.createdAt) return null
+    return {
+      verifier: value.verifier,
+      serverUrl: value.serverUrl,
+      serverName: typeof value.serverName === 'string' && value.serverName ? value.serverName.slice(0, 40) : 'MCP server',
+      clientId: value.clientId,
+      clientSecret: typeof value.clientSecret === 'string' && value.clientSecret ? value.clientSecret : null,
+      tokenAuthMethod: value.tokenAuthMethod === 'client_secret_post' || value.tokenAuthMethod === 'client_secret_basic' ? value.tokenAuthMethod : 'none',
+      tokenEndpoint: value.tokenEndpoint,
+      scope: typeof value.scope === 'string' && value.scope ? value.scope : null,
+      redirectUri: typeof value.redirectUri === 'string' ? value.redirectUri : '',
+      createdAt: value.createdAt,
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Take (read + delete) the pending sign-in for a state value — the
+ * callback's one shot at the PKCE verifier. Fails closed: an expired
+ * pending, an unreadable record, or a delete that cannot persist all
+ * read as null, and the person simply taps Connect again.
+ */
+export async function takeMcpOAuthPending(email: string, state: string): Promise<McpOAuthPending | null> {
+  const key = masterKey()
+  if (!email || !state || !key || !blobConfigured()) return null
+  const file = await readSecretsFile(email)
+  if (!file) return null
+  const slot = oauthPendingSlot(state)
+  const stored = file.mcpOAuthPending[slot]
+  if (!stored) return null
+  const pending = parseOAuthPending(decryptValue(key, stored))
+  const next = { ...file.mcpOAuthPending }
+  delete next[slot]
+  file.mcpOAuthPending = next
+  try {
+    await writeSecretsFile(email, file)
+  } catch {
+    return null
+  }
+  if (!pending) return null
+  if (Date.now() - Date.parse(pending.createdAt) >= OAUTH_PENDING_TTL_MS) return null
+  return pending
 }

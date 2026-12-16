@@ -115,6 +115,9 @@ function parseMcpServers(value: unknown): PersonProfile['mcpServers'] {
       // Only a masked ref survives the round trip — anything else a
       // stored profile claims here is dropped, never trusted.
       tokenRef: typeof item.tokenRef === 'string' && item.tokenRef.startsWith('set:') ? item.tokenRef.slice(0, 24) : null,
+      oauthRef: typeof item.oauthRef === 'string' && item.oauthRef.startsWith('set:') ? item.oauthRef.slice(0, 24) : null,
+      oauthAccount: typeof item.oauthAccount === 'string' && item.oauthAccount ? item.oauthAccount.slice(0, 120) : null,
+      oauthNeedsReconnect: item.oauthNeedsReconnect === true,
     })
     if (servers.length >= 16) break
   }
