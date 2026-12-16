@@ -313,22 +313,36 @@ export function NadiaStage() {
     }
   }, [accountMenuOpen])
 
-  // Captions start ON — deterministically, on every entry into the
+  // Captions start ON - deterministically, on every entry into the
   // page. The toggle is plain component state with no persistence
   // anywhere in the app (no localStorage/sessionStorage, no service
-  // worker — verified Dec 15), yet Will twice saw the page open with
-  // captions off: the only way a useState(true) shows up false in his
-  // flow is the browser restoring an in-tab snapshot — Samsung
-  // Internet restores tabs (bfcache / tab restore) with the page's
-  // state exactly as he left it, toggle included. pageshow fires on
-  // the first load AND on every such restore, so resetting there
-  // makes every entry land captions-on; within a visit the toggle
-  // still works exactly as before, and a stored "off" can never
-  // survive a reload or a restore.
+  // worker - verified Dec 15), and the initial state is true, so a
+  // navigation-type entry can never land captions-off: the pageshow
+  // reset below covers cold loads, reloads, and bfcache restores
+  // (proven headlessly Dec 16: toggle off, navigate away, history
+  // back - captions come back on). The hole the Dec 15 fix missed is
+  // the entry that is not a navigation at all: a long-lived tab Will
+  // returns to - tab switch, app resume, window refocus - where the
+  // page instance never died, no pageshow ever fires, and whatever
+  // state the toggle was last left in is still sitting there when he
+  // "opens" her (the CC button sits one tap away from the account
+  // button he was working through). Resetting on visibilitychange
+  // (to visible) and on window focus as well makes every kind of
+  // entry land captions-on; within a visit, while he is looking at
+  // the page, the toggle still works exactly as before.
   useEffect(() => {
-    const onPageShow = () => setCaptionsOn(true)
-    window.addEventListener('pageshow', onPageShow)
-    return () => window.removeEventListener('pageshow', onPageShow)
+    const resetCaptions = () => setCaptionsOn(true)
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') resetCaptions()
+    }
+    window.addEventListener('pageshow', resetCaptions)
+    window.addEventListener('focus', resetCaptions)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      window.removeEventListener('pageshow', resetCaptions)
+      window.removeEventListener('focus', resetCaptions)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
   }, [])
 
   const orderedSuggestions: Suggestion[] = [...baseSuggestions]
