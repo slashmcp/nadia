@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Check, Loader2, X } from 'lucide-react'
 import type { McpServerEntry, PersonProfile } from '@/lib/person'
+import { MCP_PICKS } from '@/lib/mcp-picks'
 import { FACE_OPTIONS, VOICE_OPTIONS } from '@/lib/profile-options'
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error'
@@ -477,6 +478,32 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                   onChange={(event) => setMcpUrl(event.target.value)}
                 />
                 <button className="settings-link-button" type="button" disabled={!mcpName.trim() || !mcpUrl.trim() || mcpServers.length >= 16} onClick={addMcpServer}>Add</button>
+                <div className="env-mcp-picks">
+                  <p className="env-hint">No URL in hand? Popular picks — tap a hosted one to fill in the fields above:</p>
+                  <ul className="env-mcp-pick-list">
+                    {MCP_PICKS.map((pick) => (
+                      <li key={pick.name}>
+                        {pick.kind === 'remote' ? (
+                          <button
+                            className="env-mcp-pick"
+                            type="button"
+                            disabled={mcpServers.some((server) => server.url === pick.url) || mcpServers.length >= 16}
+                            onClick={() => { setMcpName(pick.name); setMcpUrl(pick.url ?? ''); setSaveState('idle') }}
+                          >
+                            <span className="env-mono">{pick.name}</span>
+                            <span className="env-mcp-pick-desc">{pick.description}</span>
+                          </button>
+                        ) : (
+                          <a className="env-mcp-pick" href={pick.link} target="_blank" rel="noreferrer">
+                            <span className="env-mono">{pick.name}</span>
+                            <span className="env-mcp-pick-desc">{pick.description} Runs locally: {pick.installHint}</span>
+                          </a>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="env-hint">Most hosted picks ask you to sign in when they connect — that sign-in is not wired up yet. DeepWiki works right away.</p>
+                </div>
               </div>
               <p className="env-hint">Remote https servers she can call from chat.</p>
             </div>
