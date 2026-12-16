@@ -13,6 +13,12 @@
  * Cloudflare's Browser Run) and every web search/scraping service
  * (Exa, Tavily, Firecrawl, Brave Search, Jina, the Fetch reference
  * server). Google Maps is not here either — it is already built in.
+ * Google Calendar is not here for a different reason: the calendar
+ * Nadia books into is the BUSINESS's (Will's), connected once by him
+ * as a built-in (lib/house-calendar.ts) — it is the front desk's
+ * booking book, not a per-visitor pick. (Google's hosted Calendar
+ * MCP offers no dynamic client registration, so it could never have
+ * connected through the sign-in flow below anyway.)
  *
  * Honesty note baked into the entries: hosted servers connect one of
  * three ways. DeepWiki works keyless today. Token-based servers

@@ -27,13 +27,18 @@ type SettingProposalState = { setting: SettingProposal; state: 'pending' | 'savi
 
 type Suggestion = { label: string; message: string; action?: 'mcp-proof' | 'x402-proof' }
 
+// The greeting-state chips are the front desk's (Dec 16): book,
+// ask, or leave a message. The proof actions still exist in the
+// conversation (she runs proofs in chat when asked); they no longer
+// own the opening row. "Get started" stays for the sign-in flow.
 const baseSuggestions: Suggestion[] = [
-  { label: 'Run a live MCP tool call', message: 'Run a live MCP tool call', action: 'mcp-proof' },
-  { label: 'Inspect the paid API (x402)', message: 'Inspect the paid API (x402)', action: 'x402-proof' },
+  { label: 'Book an appointment', message: "I'd like to book an appointment with Will" },
+  { label: 'What can you build for me?', message: 'What can you build for me?' },
+  { label: 'Leave a message for Will', message: "I'd like to leave a message for Will" },
   { label: 'Get started', message: 'Get started' },
 ]
 
-const initialGreeting = "Hi, I'm Nadia. I can prove two things right now — a live tool call on an outside server, and a paid API call that already settled — so choose one below, or tap Get started."
+const initialGreeting = "Hi, I'm Nadia — the front desk here at Automation Alien. I can book you an appointment with Will, tell you what we build, or take a message for him. What brings you in?"
 
 /**
  * Thrown when the browser itself — not the speech service — is what

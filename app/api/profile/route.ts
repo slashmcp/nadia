@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { type PersonProfile } from '@/lib/person'
+import { houseCalendarStatus, isOwnerEmail } from '@/lib/house-calendar'
 import {
   FREE_TIER_HOUSE_REPLIES_PER_MONTH,
   ensurePersonHome,
@@ -374,9 +375,27 @@ export async function GET() {
     if (reconciled) await savePersonProfile(email, profile)
   }
 
+  // The business calendar's state rides along for the owner only:
+  // Settings shows its Connect/Disconnect row to Will and to nobody
+  // else (lib/house-calendar.ts owns the connection itself).
+  const houseCalendar = isOwnerEmail(email)
+    ? await houseCalendarStatus().catch(() => null)
+    : null
+
   return NextResponse.json({
     profile,
     memoryMd,
+    ...(houseCalendar
+      ? {
+          houseCalendar: {
+            isOwner: true,
+            configured: houseCalendar.configured,
+            connected: houseCalendar.connected,
+            needsReconnect: houseCalendar.needsReconnect,
+            accountLabel: houseCalendar.accountLabel,
+          },
+        }
+      : {}),
     usage: {
       freeTierLimit: FREE_TIER_HOUSE_REPLIES_PER_MONTH,
       houseRepliesUsed: usage.houseChatReplies,

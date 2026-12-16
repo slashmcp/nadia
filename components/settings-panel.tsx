@@ -28,6 +28,15 @@ interface SettingsPanelProps {
   onClose: () => void
 }
 
+/** Business-calendar state from GET /api/profile — present only for the owner (counts/labels only, never token material). */
+interface HouseCalendarState {
+  isOwner: boolean
+  configured: boolean
+  connected: boolean
+  needsReconnect: boolean
+  accountLabel: string | null
+}
+
 /** Free-tier state from GET /api/profile (counts only — never key material). */
 interface ProfileUsage {
   freeTierLimit: number
@@ -70,6 +79,10 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
   const [oauthBusyUrl, setOAuthBusyUrl] = useState('')
   const [oauthError, setOAuthError] = useState('')
   const [oauthNote, setOAuthNote] = useState('')
+  const [houseCalendar, setHouseCalendar] = useState<HouseCalendarState | null>(null)
+  const [houseBusy, setHouseBusy] = useState(false)
+  const [houseError, setHouseError] = useState('')
+  const [houseNote, setHouseNote] = useState('')
   const mcpTokenRef = useRef<HTMLInputElement>(null)
   const [customVoiceInput, setCustomVoiceInput] = useState('')
   const [saveState, setSaveState] = useState<SaveState>('idle')
@@ -106,6 +119,10 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
     setOAuthBusyUrl('')
     setOAuthError('')
     setOAuthNote('')
+    setHouseCalendar(null)
+    setHouseBusy(false)
+    setHouseError('')
+    setHouseNote('')
     // Landing back from a sign-in (the OAuth callback redirects here
     // with the outcome in the URL): say plainly what happened, then
     // scrub the parameters so a reload does not repeat the note.
@@ -119,6 +136,16 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
       else setOAuthError('The sign-in did not finish — tap Connect to try again.')
       window.history.replaceState(null, '', window.location.pathname)
     }
+    // Landing back from the business-calendar connect (its callback
+    // redirects here the same way): same plain-language treatment.
+    const houseLanded = landing.get('houseCalendar')
+    if (houseLanded) {
+      if (houseLanded === 'connected') setHouseNote('Your calendar is connected — Nadia can book appointments into it.')
+      else if (houseLanded === 'denied') setHouseError('The calendar sign-in was cancelled at Google — nothing was connected.')
+      else if (houseLanded === 'expired') setHouseError('That calendar sign-in link expired — tap Connect to try again.')
+      else setHouseError('The calendar sign-in did not finish — tap Connect to try again.')
+      window.history.replaceState(null, '', window.location.pathname)
+    }
     setCustomVoiceInput('')
     void (async () => {
       try {
@@ -130,6 +157,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
           setMcpServers((data.profile as PersonProfile).mcpServers ?? [])
           if (typeof data.memoryMd === 'string') setMemoryMd(data.memoryMd)
           if (data.usage) setUsage(data.usage as ProfileUsage)
+          if (data.houseCalendar) setHouseCalendar(data.houseCalendar as HouseCalendarState)
         }
       } catch (reason) {
         if (!cancelled) setLoadError(reason instanceof Error ? reason.message : 'Settings are unavailable right now.')
@@ -268,6 +296,45 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
       setOAuthError(reason instanceof Error ? reason.message : 'Could not start that sign-in.')
     }
   }, [oauthBusyUrl])
+
+  // Connect (or Reconnect) the BUSINESS calendar — Will's own
+  // Google Calendar, which Nadia books appointments into. Same shape
+  // as an MCP sign-in (the start route answers Google's authorize
+  // URL; approval happens on Google's page), but owner-only and
+  // separate from the per-person servers above.
+  const connectHouseCalendar = useCallback(async () => {
+    if (houseBusy) return
+    setHouseBusy(true)
+    setHouseError('')
+    setHouseNote('')
+    try {
+      const response = await fetch('/api/calendar-oauth/start', { method: 'POST' })
+      const data = await response.json()
+      if (!response.ok || !data.authorizeUrl) throw new Error(data.error || 'Could not start the calendar sign-in.')
+      window.location.href = data.authorizeUrl as string
+    } catch (reason) {
+      setHouseBusy(false)
+      setHouseError(reason instanceof Error ? reason.message : 'Could not start the calendar sign-in.')
+    }
+  }, [houseBusy])
+
+  const disconnectHouseCalendar = useCallback(async () => {
+    if (houseBusy) return
+    setHouseBusy(true)
+    setHouseError('')
+    setHouseNote('')
+    try {
+      const response = await fetch('/api/calendar-oauth/disconnect', { method: 'POST' })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Could not disconnect the calendar.')
+      setHouseCalendar((current) => (current ? { ...current, connected: false, needsReconnect: false, accountLabel: null } : current))
+      setHouseNote('Calendar disconnected — Nadia will take messages instead of booking.')
+    } catch (reason) {
+      setHouseError(reason instanceof Error ? reason.message : 'Could not disconnect the calendar.')
+    } finally {
+      setHouseBusy(false)
+    }
+  }, [houseBusy])
 
   // The add form's token field follows the URL: when it matches a
   // token-based pick (typed by hand or filled by tapping the pick),
@@ -709,6 +776,47 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
               </div>
               <p className="env-hint">Remote https servers she can call from chat.</p>
             </div>
+
+            {houseCalendar?.isOwner && (
+              <div className="env-row">
+                <span className="env-key">BUSINESS_CALENDAR</span>
+                <div className="env-mcp-token">
+                  {houseCalendar.connected ? (
+                    <>
+                      <span className="env-state">
+                        connected{houseCalendar.accountLabel ? ` as ${houseCalendar.accountLabel}` : ''} — Nadia books appointments into this calendar
+                      </span>
+                      <button className="settings-link-button" type="button" disabled={houseBusy} onClick={() => void disconnectHouseCalendar()}>
+                        {houseBusy ? 'Working…' : 'Disconnect'}
+                      </button>
+                    </>
+                  ) : houseCalendar.needsReconnect ? (
+                    <>
+                      <span className="env-state">sign-in expired — reconnect so Nadia can book again</span>
+                      <button className="settings-link-button" type="button" disabled={houseBusy} onClick={() => void connectHouseCalendar()}>
+                        {houseBusy ? 'Opening…' : 'Reconnect'}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <span className="env-state">
+                        {houseCalendar.configured
+                          ? 'not connected — visitors can only leave messages until you connect it'
+                          : 'not set up on the server yet — the Google Calendar client is missing'}
+                      </span>
+                      {houseCalendar.configured && (
+                        <button className="settings-link-button" type="button" disabled={houseBusy} onClick={() => void connectHouseCalendar()}>
+                          {houseBusy ? 'Opening…' : 'Connect'}
+                        </button>
+                      )}
+                    </>
+                  )}
+                  {houseNote && <p className="env-hint">{houseNote}</p>}
+                  {houseError && <p className="env-hint" role="alert">{houseError}</p>}
+                  <p className="env-hint">Your own Google Calendar — you approve the connection on Google&rsquo;s page, and Nadia never sees your password. Visitors book into it through her; they connect nothing.</p>
+                </div>
+              </div>
+            )}
 
             <div className="env-row">
               <label className="env-key" htmlFor="settings-memory">MEMORY_MD</label>

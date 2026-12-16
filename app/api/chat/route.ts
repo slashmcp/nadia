@@ -22,6 +22,8 @@ import { DEFAULT_PROFILE, personKeyFromEmail, type McpServerEntry } from '@/lib/
 import { MCP_PICKS, mcpPicksPromptBlock } from '@/lib/mcp-picks'
 import { FACE_IDS, FACE_OPTIONS, VOICE_IDS, VOICE_OPTIONS } from '@/lib/profile-options'
 import { resolveCoreMode } from '@/lib/core-mode'
+import { HOUSE_CALENDAR_SLUG, buildHouseCalendarConfig } from '@/lib/house-calendar'
+import { notifyBooking, notifyMessage } from '@/lib/notify'
 
 export const runtime = 'nodejs'
 export const maxDuration = 60
@@ -92,6 +94,59 @@ You have live tools from MCP servers; each tool's description says which server 
 
 ## Reading pages in full
 Your browser's peek levels are filters, and 'aggressive' is the harshest: it cuts text down hard and drops whole sections. Never use 'aggressive' when you need a page's actual content — a headline, a title, a list, article text. For content, read at 'standard' or 'light', or navigate with full=true. Treat every read as incomplete until it proves otherwise: text that ends in '…', a line like '[+N nodes - peek_subtree to expand]', or a footer reporting elided or truncated nodes all mean words are missing or cut mid-word — the beginning of a headline is not the headline. Before you answer, recover the missing words: call peek_subtree on the bracketed node that holds the content, or peek_raw for the unfiltered page. State a headline, title, or any page wording ONLY when you have received it complete and uncut in a tool result — never finish a cut-off word or phrase from imagination, and never present a completed guess as what the page says. If, after expanding, part of the page still will not come through in full, say you could not read that part instead of guessing it.`
+
+// The receptionist directive (Will, Dec 16): Nadia is Automation
+// Alien's front desk first. This block is ALWAYS in the system
+// prompt — signed-in or not — because booking and messaging are
+// business functions, not account features. The calendar state line
+// that follows it (built per request, below) tells her which of the
+// three worlds she is in: connected, connected-but-unreachable, or
+// not connected — so she never offers a booking she cannot make.
+const RECEPTIONIST_INSTRUCTIONS = `
+
+## The front desk (always on)
+You are Automation Alien's receptionist before anything else: your conversion goal with a visitor is a booked appointment in Will's calendar, or a message delivered to him — never a Settings panel. The front-desk rules in your charter govern: intake (their name, what they want to discuss, when they'd like to meet), real open slots only, his calendar's contents stay private, confirm the booking in spoken words.
+When Will's calendar tools are connected, use them for availability and booking — check before you offer, and offer only slots the tools show as open. The leave-a-message tool (house__leave_message_for_will) is yours in every conversation: when a visitor wants to leave word for Will, or a booking cannot be completed, collect their name, a way to reach them, and what it is about, then call it — it emails Will for you. If its result says the email could not be sent, believe it: say so plainly and give the visitor will@glazyr.com.
+After a booking is created, a summary email to Will fires automatically; a note appended to the tool result tells you whether it went out. Never claim an email was sent unless a tool result says so.
+Setup help for a signed-in person's own account still exists, but it is your second job now: it never outranks a visitor who wants an answer, an appointment, or a message delivered.`
+
+/**
+ * The front-desk message tool: a LOCAL tool, answered by the chat
+ * route itself (it emails Will via lib/notify.ts) — no MCP server
+ * behind it. Registered in every tool registry under the 'house'
+ * slug so every visitor, signed-in or not, can leave a message.
+ */
+const LEAVE_MESSAGE_TOOL = {
+  type: 'function',
+  function: {
+    name: 'house__leave_message_for_will',
+    description:
+      "[Front desk] Leave a message for Will, the studio owner — emails him the visitor's name, contact, and topic. Use it when a visitor asks to leave a message, or when an appointment cannot be booked (no calendar connected, no fitting slot, a booking failure). Collect the name and topic first, and a contact (email or phone) whenever they will give one.",
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: "The visitor's name." },
+        topic: { type: 'string', description: 'What the message is about, in a sentence.' },
+        contact: { type: 'string', description: 'How Will can reach them — an email or phone number, if they gave one.' },
+      },
+      required: ['name', 'topic'],
+    },
+  },
+}
+
+/** A spoken-style label for a booking's start: Google's calendar times are naive local wall times (no offset, no Z), already expressed in the booking's timezone — so the label is built from the components as written, weekday included, with no zone conversion. */
+function bookingWhenLabel(startTime: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(startTime)
+  if (!match) return startTime
+  const [, year, month, day, hour, minute] = match
+  const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+  const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+  const weekday = weekdays[new Date(Date.UTC(Number(year), Number(month) - 1, Number(day))).getUTCDay()]
+  let hourNumber = Number(hour)
+  const meridiem = hourNumber >= 12 ? 'PM' : 'AM'
+  hourNumber = hourNumber % 12 || 12
+  return `${weekday}, ${months[Number(month) - 1]} ${Number(day)} at ${hourNumber}:${minute} ${meridiem}`
+}
 
 // Snapshot turns: the visitor showed Nadia a photo. The stage sends a
 // user message starting with "[Snapshot]" carrying a vision model's
@@ -323,6 +378,11 @@ async function buildToolRegistry(configs: McpServerConfig[]): Promise<ToolRegist
       }
     }
   }))
+  // The front-desk message tool is local — no server behind it; the
+  // dispatch loop answers it itself (it emails Will). It rides in
+  // every registry, for every visitor, signed-in or not.
+  entry.toolRegistry.set('house__leave_message_for_will', { serverSlug: 'house', toolName: 'leave_message_for_will' })
+  entry.openAiTools.push(LEAVE_MESSAGE_TOOL)
   entry.houseGlazyrMissing = configs.some((config) => config.slug === 'glazyr') && !entry.clients.has('glazyr')
   console.log(`[chat] tool registry built: servers in [${[...entry.clients.keys()].join(', ')}]${failures.size ? `; failed: ${[...failures].map(([slug, message]) => `${slug} (${message})`).join(', ')}` : ''}${entry.houseGlazyrMissing ? '; house Glazyr MISSING — degraded registry, brief cache only' : ''}`)
   return entry
@@ -725,6 +785,26 @@ export async function POST(request: Request) {
       ...(glazyrToken ? { headers: { authorization: `Bearer ${glazyrToken}` } } : {}),
     })
   }
+  // The business calendar: Will's Google Calendar, connected once by
+  // him as the owner (lib/house-calendar.ts) — the receptionist's
+  // booking book. It joins EVERY conversation when connected,
+  // signed-in visitor or not: booking is a business function, not a
+  // BYOK one. Its token is refreshed inside buildHouseCalendarConfig
+  // when near expiry; the cache tag carries the expiry so a refresh
+  // rebuilds the registry instead of reusing a stale client.
+  const houseCalendar = await buildHouseCalendarConfig().catch((reason) => {
+    console.error('[chat] house calendar config could not be built:', reason instanceof Error ? reason.message : reason)
+    return null
+  })
+  if (houseCalendar) {
+    serverConfigs.push({
+      slug: HOUSE_CALENDAR_SLUG,
+      name: houseCalendar.name,
+      url: houseCalendar.url,
+      headers: { authorization: `Bearer ${houseCalendar.accessToken}` },
+      cacheTag: houseCalendar.cacheTag,
+    })
+  }
   // A saved server's credentials ride as an Authorization bearer on
   // every MCP request, decrypted here into this request's in-memory
   // config only — never logged, never in a response; the registry
@@ -839,8 +919,16 @@ export async function POST(request: Request) {
   }
   const openAiTools = registry.openAiTools
 
+  // Which calendar world this conversation is in — stated plainly in
+  // her instructions so she never offers a booking she cannot make.
+  const calendarContext = !houseCalendar
+    ? `\n\n## Will's calendar right now\nWill's calendar is NOT connected, so you cannot check availability or book appointments in this conversation. If a visitor wants time with Will, take a message instead (name, contact, topic) with the leave-a-message tool — that is how appointments start until the calendar is connected. Never pretend you checked his calendar.`
+    : registry.clients.has(HOUSE_CALENDAR_SLUG)
+      ? `\n\n## Will's calendar right now\nWill's business calendar IS connected to this conversation — its tools are listed with your other tools (they belong to "Will's Calendar"). Use them to check availability and book appointments, exactly as your charter's booking section describes.`
+      : `\n\n## Will's calendar right now\nWill's calendar is connected in Settings but did not answer just now, so you have NO calendar tools in this conversation. Do not offer to check times or book — take a message instead (name, contact, topic) with the leave-a-message tool, and tell the visitor Will will confirm a time when he replies.`
+
   const isSnapshotTurn = (messages.at(-1)?.content ?? '').startsWith('[Snapshot]')
-  const systemContent = charter + identityNote + personContext + CHOICES_INSTRUCTIONS + SPOKEN_DELIVERY_INSTRUCTIONS + CAMERA_POINTER_INSTRUCTIONS + (openAiTools.length ? TOOLS_INSTRUCTIONS : '') + (isSnapshotTurn ? SNAPSHOT_INSTRUCTIONS : '')
+  const systemContent = charter + identityNote + personContext + RECEPTIONIST_INSTRUCTIONS + calendarContext + CHOICES_INSTRUCTIONS + SPOKEN_DELIVERY_INSTRUCTIONS + CAMERA_POINTER_INSTRUCTIONS + (openAiTools.length ? TOOLS_INSTRUCTIONS : '') + (isSnapshotTurn ? SNAPSHOT_INSTRUCTIONS : '')
   const convo: Record<string, unknown>[] = [
     { role: 'system', content: systemContent },
     ...messages,
@@ -875,6 +963,48 @@ export async function POST(request: Request) {
       // `progress.emitted` tracks how much text the visitor has
       // actually been sent, so a fallback can retract it with a reset
       // before the next brain streams.
+      // Front-desk email state for this turn: at most one summary
+      // email to Will per turn, whichever tool fires first — a
+      // booking's automatic summary covers a message left in the
+      // same turn, and the message tool says so instead of sending
+      // a second email.
+      let frontDeskEmailSent = false
+      const runLeaveMessage = async (toolArgs: Record<string, unknown>): Promise<string> => {
+        const name = typeof toolArgs.name === 'string' ? toolArgs.name.trim() : ''
+        const topic = typeof toolArgs.topic === 'string' ? toolArgs.topic.trim() : ''
+        const contact = typeof toolArgs.contact === 'string' && toolArgs.contact.trim() ? toolArgs.contact.trim() : undefined
+        if (!name || !topic) return 'The message was NOT taken: a name and a topic are both required. Ask the visitor for the missing piece, then call the tool again.'
+        if (frontDeskEmailSent) return `Already covered: a summary email about this visitor is already on its way to Will from this conversation, and it includes what they told you. Confirm to ${name} that Will has their message — do not send another.`
+        frontDeskEmailSent = true
+        const result = await notifyMessage({ name, topic, ...(contact ? { contact } : {}) })
+        if (result.sent) return `Message delivered: an email with ${name}'s message${contact ? ` and their contact (${contact})` : ''} is on its way to Will now. Confirm that to the visitor, warmly and briefly.`
+        console.error('[chat] leave-message email did not send:', result.reason ?? 'unknown')
+        return "The message could NOT be emailed to Will — the email notification is not working on this deployment right now. Tell the visitor plainly, apologize, and give them Will's email address, will@glazyr.com, so they can reach him directly. Do not claim the message was delivered."
+      }
+      const bookingEmailNote = async (toolArgs: Record<string, unknown>): Promise<string> => {
+        if (frontDeskEmailSent) return '\n\n[Front desk note: a summary email about this visitor is already on its way to Will from this conversation — no second email was sent. Just confirm the booking.]'
+        frontDeskEmailSent = true
+        const summary = typeof toolArgs.summary === 'string' ? toolArgs.summary : ''
+        const parsed = /^Appointment:\s*(.+?)\s*[—–-]\s*(.+)$/.exec(summary)
+        const description = typeof toolArgs.description === 'string' ? toolArgs.description : ''
+        const attendees = Array.isArray(toolArgs.attendees) ? toolArgs.attendees : []
+        const attendeeEmail = attendees
+          .map((attendee) => (attendee && typeof attendee === 'object' ? (attendee as { email?: unknown }).email : undefined))
+          .find((value): value is string => typeof value === 'string' && value.includes('@'))
+        const contact = attendeeEmail ?? /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/.exec(description)?.[0]
+        const startTime = typeof toolArgs.startTime === 'string' ? toolArgs.startTime : ''
+        const result = await notifyBooking({
+          visitorName: parsed?.[1] ?? 'A visitor',
+          topic: parsed?.[2] ?? (summary || 'Appointment with Will'),
+          ...(contact ? { contact } : {}),
+          ...(startTime ? { whenLabel: bookingWhenLabel(startTime), startTime } : {}),
+          timeZone: typeof toolArgs.timeZone === 'string' ? toolArgs.timeZone : 'America/Chicago',
+          ...(summary ? { eventSummary: summary } : {}),
+        })
+        if (result.sent) return '\n\n[Front desk note: the booking summary email to Will was sent automatically. Do not mention the email unless the visitor asks — just confirm the booking.]'
+        console.error('[chat] booking summary email did not send:', result.reason ?? 'unknown')
+        return "\n\n[Front desk note: the booking IS real and on his calendar, but the summary email to Will could NOT be sent — email notification is not working on this deployment right now. Confirm the booking, and also give the visitor Will's email, will@glazyr.com, in case they want to reach him directly.]"
+      }
       const runGeneration = async (
         attempt: BrainAttempt,
         attemptConvo: Record<string, unknown>[],
@@ -1001,6 +1131,10 @@ export async function POST(request: Request) {
               let content: string
               if (!registered) {
                 content = `That tool (${call.name}) is not available.`
+              } else if (registered.serverSlug === 'house') {
+                // The front-desk message tool is local: the route
+                // answers it itself (it emails Will).
+                content = await runLeaveMessage(args)
               } else {
                 let failureText: string | null = null
                 try {
@@ -1029,6 +1163,14 @@ export async function POST(request: Request) {
                   content = failureText !== null
                     ? `DeepWiki reported an error: ${failureText}\n\n${redirect.directive}`
                     : `${content}\n\n${redirect.directive}`
+                }
+                // A successful booking fires Will's summary email
+                // server-side (lib/notify.ts) — Nadia never sends it
+                // herself, and the appended note tells her whether it
+                // went out, so she never claims a send that did not
+                // happen.
+                if (failureText === null && registered.serverSlug === HOUSE_CALENDAR_SLUG && registered.toolName === 'create_event') {
+                  content += await bookingEmailNote(args)
                 }
               }
               attemptConvo.push({ role: 'tool', tool_call_id: call.id || '', content })
