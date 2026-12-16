@@ -35,6 +35,21 @@ const baseSuggestions: Suggestion[] = [
 
 const initialGreeting = "Hi, I'm Nadia. I can prove two things right now — a live tool call on an outside server, and a paid API call that already settled — so choose one below, or tap Get started."
 
+/**
+ * Thrown when the browser itself — not the speech service — is what
+ * stopped a sentence from playing: the shared AudioContext is still
+ * suspended under the autoplay policy, or a started source never
+ * finishes because the context never advances. A blocked sentence is
+ * NOT a failed reply: the pump parks it and the next tap retries it,
+ * without ever showing the "can't play a reply" notice.
+ */
+class BlockedAudioError extends Error {
+  constructor() {
+    super('Audio playback is blocked until the next interaction.')
+    this.name = 'BlockedAudioError'
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Conversational proofs (Dec 14): instead of a static panel covering her
 // face, Nadia offers two live proofs as opening choices and runs them in
@@ -240,6 +255,13 @@ export function NadiaStage() {
   const speechQueueRef = useRef<{ gen: number; text: string; audio: Promise<ArrayBuffer> }[]>([])
   const speechRunningRef = useRef(false)
   const speechClearGenRef = useRef(-1)
+  // Set when the pump parked a sentence on a BlockedAudioError; the
+  // next gesture's unlock restarts the pump from that sentence.
+  const speechBlockedRef = useRef(false)
+  // Settles the fallback player's current wait early (stopSpeech), so
+  // a superseded sentence can never wedge the pump.
+  const playbackSettleRef = useRef<(() => void) | null>(null)
+  const unlockAudioRef = useRef<() => void>(() => undefined)
   const [status, setStatus] = useState<Status>('Connecting')
   const [faceOnline, setFaceOnline] = useState(false)
   const [bootElapsed, setBootElapsed] = useState(false)
@@ -283,6 +305,24 @@ export function NadiaStage() {
       window.removeEventListener('keydown', onKeyDown)
     }
   }, [accountMenuOpen])
+
+  // Captions start ON — deterministically, on every entry into the
+  // page. The toggle is plain component state with no persistence
+  // anywhere in the app (no localStorage/sessionStorage, no service
+  // worker — verified Dec 15), yet Will twice saw the page open with
+  // captions off: the only way a useState(true) shows up false in his
+  // flow is the browser restoring an in-tab snapshot — Samsung
+  // Internet restores tabs (bfcache / tab restore) with the page's
+  // state exactly as he left it, toggle included. pageshow fires on
+  // the first load AND on every such restore, so resetting there
+  // makes every entry land captions-on; within a visit the toggle
+  // still works exactly as before, and a stored "off" can never
+  // survive a reload or a restore.
+  useEffect(() => {
+    const onPageShow = () => setCaptionsOn(true)
+    window.addEventListener('pageshow', onPageShow)
+    return () => window.removeEventListener('pageshow', onPageShow)
+  }, [])
 
   const orderedSuggestions: Suggestion[] = [...baseSuggestions]
   // The chip row follows the conversation: Nadia's own choices first,
@@ -401,10 +441,25 @@ export function NadiaStage() {
   }, [booting, loaderMounted])
 
   const playPcmFallback = useCallback(async (pcm: ArrayBuffer) => {
-    const context = audioContextRef.current ?? new AudioContext({ sampleRate: 16000 })
-    audioContextRef.current = context
+    // An empty frame (or a lone odd byte) is not an error — there is
+    // simply nothing to hear. Skipping silently beats failing the
+    // whole reply's speech over a zero-length sentence; the old code
+    // threw on both (Int16Array on an odd byte length, createBuffer
+    // on zero frames) and the pump surfaced it as "can't play".
+    if (pcm.byteLength < 2) return
+    const usable = pcm.byteLength % 2 === 0 ? pcm : pcm.slice(0, pcm.byteLength - 1)
+    let context = audioContextRef.current
+    if (!context || context.state === 'closed') {
+      context = new AudioContext({ sampleRate: 16000 })
+      audioContextRef.current = context
+    }
     await context.resume()
-    const int16 = new Int16Array(pcm)
+    // Autoplay policy: without a user gesture the context stays
+    // suspended and nothing can render. That is a block, not a
+    // failure — say so distinctly so the pump can park the sentence
+    // and retry it on the next tap instead of erroring the reply.
+    if (context.state !== 'running') throw new BlockedAudioError()
+    const int16 = new Int16Array(usable)
     const audioBuffer = context.createBuffer(1, int16.length, 16000)
     const channel = audioBuffer.getChannelData(0)
     for (let index = 0; index < int16.length; index += 1) channel[index] = int16[index] / 32768
@@ -413,10 +468,27 @@ export function NadiaStage() {
     source.connect(context.destination)
     playingSourceRef.current = source
     // Resolves when the sentence has actually finished playing, so the
-    // speech pump can hand over to the next sentence in order.
-    await new Promise<void>((resolve) => {
-      source.onended = () => resolve()
-      try { source.start() } catch { resolve() }
+    // speech pump can hand over to the next sentence in order. The
+    // stall timer is the suspended-context guard: a source started on
+    // a context that never advances never fires onended, which used
+    // to wedge the pump — and every later reply's voice — for the
+    // rest of the visit. Now it surfaces as a block and the sentence
+    // is retried after the next tap. stopSpeech also settles the wait
+    // early when a new message supersedes this sentence.
+    await new Promise<void>((resolve, reject) => {
+      let settled = false
+      const settle = (done: () => void) => {
+        if (settled) return
+        settled = true
+        clearTimeout(stallTimer)
+        if (playbackSettleRef.current === settlePlayback) playbackSettleRef.current = null
+        done()
+      }
+      const settlePlayback = () => settle(resolve)
+      const stallTimer = setTimeout(() => settle(() => reject(new BlockedAudioError())), (int16.length / 16000) * 1000 + 2500)
+      playbackSettleRef.current = settlePlayback
+      source.onended = () => settle(resolve)
+      try { source.start() } catch { settle(resolve) }
     })
   }, [])
 
@@ -427,6 +499,11 @@ export function NadiaStage() {
   const stopSpeech = useCallback(() => {
     speechGenRef.current += 1
     speechQueueRef.current = []
+    speechBlockedRef.current = false
+    // Unwind a fallback playback wait immediately — stopping the
+    // source alone never fires onended on a suspended context, and a
+    // wedged wait would mute every later reply.
+    playbackSettleRef.current?.()
     try { playingSourceRef.current?.stop() } catch { /* already stopped */ }
     if (simliRef.current && videoReadyRef.current) {
       try { simliRef.current.ClearBuffer() } catch { /* face went away */ }
@@ -442,13 +519,31 @@ export function NadiaStage() {
   // sentences; fetching serially inside the pump left a synthesis-
   // sized hole of dead air after every sentence.
   const fetchSpeechPcm = useCallback(async (sentence: string): Promise<ArrayBuffer> => {
-    const response = await fetch('/api/speak', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ text: sentence }),
-    })
-    if (!response.ok) throw new Error('Speech is unavailable right now.')
-    return response.arrayBuffer()
+    // One retry: a single dropped request on a phone network used to
+    // fail the whole reply's speech and surface the "can't play"
+    // notice. A second attempt a beat later costs nothing when the
+    // first was a flake; a real outage still surfaces after it.
+    let lastError: unknown = null
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const response = await fetch('/api/speak', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ text: sentence }),
+        })
+        if (!response.ok) throw new Error('Speech is unavailable right now.')
+        return await response.arrayBuffer()
+      } catch (error) {
+        lastError = error
+        if (attempt === 0) {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 350)
+            timersRef.current.push(timer)
+          })
+        }
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error('Speech is unavailable right now.')
   }, [])
 
   // Play one sentence's prefetched audio on the face (paced in real
@@ -459,20 +554,32 @@ export function NadiaStage() {
     setIsThinking(false)
     setIsSpeaking(true)
     if (statusRef.current === 'Ready' && simliRef.current && videoReadyRef.current) {
-      if (speechClearGenRef.current !== gen) {
-        speechClearGenRef.current = gen
-        simliRef.current.ClearBuffer()
-      }
-      const bytes = new Uint8Array(pcm)
-      const chunkSize = 6400
-      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+      try {
+        if (speechClearGenRef.current !== gen) {
+          speechClearGenRef.current = gen
+          simliRef.current.ClearBuffer()
+        }
+        const bytes = new Uint8Array(pcm)
+        const chunkSize = 6400
+        for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+          if (gen !== speechGenRef.current) return
+          const chunk = bytes.slice(offset, Math.min(offset + chunkSize, bytes.length))
+          simliRef.current.sendAudioData(chunk)
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, (chunk.length / 32000) * 1000)
+            timersRef.current.push(timer)
+          })
+        }
+      } catch {
+        // The face's audio channel dropped mid-turn — its session can
+        // end under a Ready-looking status, and the old code let the
+        // throw fail the whole reply ("can't play a reply just now").
+        // The sentence itself is fine: play it through the fallback
+        // player instead. A BlockedAudioError from the fallback still
+        // propagates, so the pump can park the sentence for the next
+        // tap rather than erroring.
         if (gen !== speechGenRef.current) return
-        const chunk = bytes.slice(offset, Math.min(offset + chunkSize, bytes.length))
-        simliRef.current.sendAudioData(chunk)
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, (chunk.length / 32000) * 1000)
-          timersRef.current.push(timer)
-        })
+        await playPcmFallback(pcm)
       }
     } else {
       await playPcmFallback(pcm)
@@ -492,7 +599,17 @@ export function NadiaStage() {
         if (next.gen !== speechGenRef.current) continue
         try {
           await speakSentence(next.gen, next.audio)
-        } catch {
+        } catch (reason) {
+          if (reason instanceof BlockedAudioError && next.gen === speechGenRef.current) {
+            // Parked, not failed: the sentence goes back to the front
+            // of the queue and the next tap's audio unlock restarts
+            // the pump from it. No notice — a single tap recovers it,
+            // and the reply's text is already on screen in captions.
+            speechQueueRef.current.unshift(next)
+            speechBlockedRef.current = true
+            setIsSpeaking(false)
+            break
+          }
           if (next.gen === speechGenRef.current) {
             speechQueueRef.current = speechQueueRef.current.filter((item) => item.gen !== next.gen)
             setIsThinking(false)
@@ -522,6 +639,38 @@ export function NadiaStage() {
     speechQueueRef.current.push({ gen, text: clean, audio })
     void runSpeechPump()
   }, [fetchSpeechPcm, runSpeechPump])
+
+  // Audio unlock: browsers refuse audible playback until the visitor
+  // has interacted, and mobile browsers re-suspend the context when
+  // the tab hides. Every pointer/key gesture re-runs this: resume the
+  // shared context, nudge the face's audio element (WebRTC audio is
+  // autoplay-gated the same way — the greeting can stream to a muted
+  // element on a cold load), and if the pump parked a sentence on a
+  // block, restart it — the blocked reply is heard a beat after the
+  // tap instead of dying with the "can't play" notice.
+  const unlockAudio = useCallback(() => {
+    const context = audioContextRef.current ?? new AudioContext()
+    audioContextRef.current = context
+    void context.resume().catch(() => undefined)
+    const faceAudio = simliAudioRef.current
+    if (faceAudio && faceAudio.paused) void faceAudio.play().catch(() => undefined)
+    if (speechBlockedRef.current) {
+      speechBlockedRef.current = false
+      void runSpeechPump()
+    }
+  }, [runSpeechPump])
+
+  useEffect(() => { unlockAudioRef.current = unlockAudio }, [unlockAudio])
+
+  useEffect(() => {
+    const onGesture = () => unlockAudioRef.current()
+    window.addEventListener('pointerdown', onGesture)
+    window.addEventListener('keydown', onGesture)
+    return () => {
+      window.removeEventListener('pointerdown', onGesture)
+      window.removeEventListener('keydown', onGesture)
+    }
+  }, [])
 
   // Speak a complete text (the greeting): caption it and queue its
   // sentences through the same pump the streamed replies use.
