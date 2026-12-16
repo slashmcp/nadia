@@ -14,9 +14,13 @@ import { personKeyFromEmail } from '@/lib/person'
  *
  * Unlike lib/people.ts, writes here THROW on failure: a key save that
  * did not happen must be an error the person sees, never a silent
- * no-op. Reads degrade to null/false instead — a key that cannot be
- * read is treated as no key, and the profile route reconciles the
- * display ref away (see app/api/profile/route.ts).
+ * no-op. Reads degrade to null/false for the chat/brain callers — a
+ * key that cannot be read is treated as no key for that one call.
+ * Reconciliation is stricter: the profile route clears a display ref
+ * only on PROOF the secret is absent, via the tri-state probes below
+ * (probePersonKey / probeMcpToken) — a read that cannot be
+ * interpreted (store hiccup, unconfigured store, missing master key)
+ * proves nothing and must never orphan the stored ciphertext.
  */
 
 export type PersonKeyKind = 'simli' | 'otari' | 'elevenlabs' | 'openai' | 'gemini' | 'anthropic'
@@ -114,37 +118,49 @@ function decryptValue(key: Buffer, stored: StoredKey): string | null {
   }
 }
 
-function parseSecretsFile(text: string): SecretsFile {
+/**
+ * Parse a secrets file, or return null when the text is not JSON at
+ * all. A file that parses but carries malformed entries normalizes
+ * those entries to empty slots (the historical behaviour); only a
+ * total parse failure is null, because only that proves the read
+ * itself cannot be interpreted (see readSecrets below).
+ */
+function tryParseSecretsFile(text: string): SecretsFile | null {
+  let value: Partial<SecretsFile>
   try {
-    const value = JSON.parse(text) as Partial<SecretsFile>
-    if (!value || typeof value !== 'object') return EMPTY_SECRETS_FILE
-    const entry = (candidate: unknown): StoredKey | null => {
-      if (!candidate || typeof candidate !== 'object') return null
-      const item = candidate as Partial<StoredKey>
-      if (typeof item.ciphertext !== 'string' || typeof item.iv !== 'string') return null
-      return { ciphertext: item.ciphertext, iv: item.iv, savedAt: typeof item.savedAt === 'string' ? item.savedAt : '' }
-    }
-    const mcpTokens: Record<string, StoredKey> = {}
-    if (value.mcpTokens && typeof value.mcpTokens === 'object' && !Array.isArray(value.mcpTokens)) {
-      for (const [slot, candidate] of Object.entries(value.mcpTokens)) {
-        const stored = entry(candidate)
-        if (stored) mcpTokens[slot] = stored
-        if (Object.keys(mcpTokens).length >= 32) break
-      }
-    }
-    return {
-      version: 1,
-      simli: entry(value.simli),
-      otari: entry(value.otari),
-      elevenlabs: entry(value.elevenlabs),
-      openai: entry(value.openai),
-      gemini: entry(value.gemini),
-      anthropic: entry(value.anthropic),
-      mcpTokens,
-    }
+    value = JSON.parse(text) as Partial<SecretsFile>
   } catch {
-    return EMPTY_SECRETS_FILE
+    return null
   }
+  if (!value || typeof value !== 'object') return EMPTY_SECRETS_FILE
+  const entry = (candidate: unknown): StoredKey | null => {
+    if (!candidate || typeof candidate !== 'object') return null
+    const item = candidate as Partial<StoredKey>
+    if (typeof item.ciphertext !== 'string' || typeof item.iv !== 'string') return null
+    return { ciphertext: item.ciphertext, iv: item.iv, savedAt: typeof item.savedAt === 'string' ? item.savedAt : '' }
+  }
+  const mcpTokens: Record<string, StoredKey> = {}
+  if (value.mcpTokens && typeof value.mcpTokens === 'object' && !Array.isArray(value.mcpTokens)) {
+    for (const [slot, candidate] of Object.entries(value.mcpTokens)) {
+      const stored = entry(candidate)
+      if (stored) mcpTokens[slot] = stored
+      if (Object.keys(mcpTokens).length >= 32) break
+    }
+  }
+  return {
+    version: 1,
+    simli: entry(value.simli),
+    otari: entry(value.otari),
+    elevenlabs: entry(value.elevenlabs),
+    openai: entry(value.openai),
+    gemini: entry(value.gemini),
+    anthropic: entry(value.anthropic),
+    mcpTokens,
+  }
+}
+
+function parseSecretsFile(text: string): SecretsFile {
+  return tryParseSecretsFile(text) ?? EMPTY_SECRETS_FILE
 }
 
 async function readSecretsFile(email: string): Promise<SecretsFile | null> {
@@ -171,6 +187,54 @@ async function writeSecretsFile(email: string, file: SecretsFile): Promise<void>
   }
 }
 
+// ---------------------------------------------------------------------------
+// Tri-state reads for reconciliation. The boolean readers in this
+// module collapse three very different situations into one "no": the
+// secret is genuinely not there, the store could not be read at all,
+// and the bytes on file no longer decrypt. The profile route's
+// reconciliation may only act on the first — so the probes below
+// keep the three apart.
+// ---------------------------------------------------------------------------
+
+/** What one slot in the secrets store provably holds right now. */
+export type SecretSlotState = 'present' | 'absent' | 'undecryptable' | 'unknown'
+
+type SecretsRead =
+  | { state: 'ok'; file: SecretsFile }
+  | { state: 'absent'; file: null }
+  | { state: 'unreadable'; file: null }
+
+/**
+ * Read the secrets file with its outcome kept explicit:
+ * - `ok` — fetched and parsed (individual slots may be empty);
+ * - `absent` — the Blob API resolved null, its one proof the file
+ *   does not exist;
+ * - `unreadable` — everything else: store unconfigured, the fetch
+ *   threw or answered a non-200, the body could not be read, or the
+ *   contents did not parse. An unreadable read proves NOTHING about
+ *   any slot and must never be treated as absence.
+ */
+async function readSecrets(email: string): Promise<SecretsRead> {
+  if (!blobConfigured() || !email) return { state: 'unreadable', file: null }
+  let result: Awaited<ReturnType<typeof get>>
+  try {
+    result = await get(secretsPath(email), { access: 'private' })
+  } catch {
+    return { state: 'unreadable', file: null }
+  }
+  if (result === null) return { state: 'absent', file: null }
+  if (result.statusCode !== 200 || !result.stream) return { state: 'unreadable', file: null }
+  let text: string
+  try {
+    text = await new Response(result.stream).text()
+  } catch {
+    return { state: 'unreadable', file: null }
+  }
+  const file = tryParseSecretsFile(text)
+  if (!file) return { state: 'unreadable', file: null }
+  return { state: 'ok', file }
+}
+
 /**
  * Whether a usable key of this kind is on file for the person. False
  * when storage is unconfigured, the encryption secret is missing, or no
@@ -181,6 +245,26 @@ export async function personHasKey(email: string, kind: PersonKeyKind): Promise<
   if (!email || !blobConfigured() || !masterKey()) return false
   const file = await readSecretsFile(email)
   return Boolean(file?.[kind])
+}
+
+/**
+ * Probe one fixed key slot for reconciliation: 'absent' only when
+ * the store provably holds nothing for the kind (the file is missing,
+ * or an ok read shows an empty slot); 'unknown' whenever the read
+ * cannot be interpreted — including a missing/malformed master key,
+ * which says nothing about what is stored; 'undecryptable' when the
+ * slot is present on an ok read but the ciphertext no longer opens.
+ * Only 'absent' may clear the kind's display ref.
+ */
+export async function probePersonKey(email: string, kind: PersonKeyKind): Promise<SecretSlotState> {
+  const key = masterKey()
+  if (!email || !key) return 'unknown'
+  const read = await readSecrets(email)
+  if (read.state === 'unreadable') return 'unknown'
+  if (read.state === 'absent') return 'absent'
+  const stored = read.file[kind]
+  if (!stored) return 'absent'
+  return decryptValue(key, stored) !== null ? 'present' : 'undecryptable'
 }
 
 /**
@@ -247,6 +331,18 @@ export async function personHasMcpToken(email: string, url: string): Promise<boo
   if (!email || !url || !blobConfigured() || !masterKey()) return false
   const file = await readSecretsFile(email)
   return Boolean(file?.mcpTokens[mcpTokenSlot(url)])
+}
+
+/** Probe one server's token slot for reconciliation — probePersonKey's contract, for MCP tokens. */
+export async function probeMcpToken(email: string, url: string): Promise<SecretSlotState> {
+  const key = masterKey()
+  if (!email || !url || !key) return 'unknown'
+  const read = await readSecrets(email)
+  if (read.state === 'unreadable') return 'unknown'
+  if (read.state === 'absent') return 'absent'
+  const stored = read.file.mcpTokens[mcpTokenSlot(url)]
+  if (!stored) return 'absent'
+  return decryptValue(key, stored) !== null ? 'present' : 'undecryptable'
 }
 
 /**

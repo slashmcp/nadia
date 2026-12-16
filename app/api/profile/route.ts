@@ -19,7 +19,8 @@ import {
   clearPersonKey,
   getPersonKey,
   personHasKey,
-  personHasMcpToken,
+  probeMcpToken,
+  probePersonKey,
   saveMcpToken,
   savePersonKey,
   type PersonKeyKind,
@@ -41,8 +42,9 @@ export const runtime = 'nodejs'
 // Raw keys are stored ONLY in the encrypted secrets store
 // (lib/secrets.ts). This route never reads a raw key back: profile.json
 // carries only the masked ref `set:<last4>`, and refs are reconciled
-// against the secrets store on every GET — a ref with no secret behind
-// it is cleared, and a client-sent ref is never trusted as proof a key
+// against the secrets store on every GET — a ref PROVEN to have no
+// secret behind it is cleared (an unreadable secrets store clears
+// nothing), and a client-sent ref is never trusted as proof a key
 // exists.
 // ---------------------------------------------------------------------------
 async function loadProfile(email: string): Promise<PersonProfile> {
@@ -280,38 +282,65 @@ export async function GET() {
   const profile = await loadProfile(email)
   const memoryMd = await getPersonMemory(email)
 
-  // Reconcile display refs against the secrets store: a ref whose key
-  // is not actually on file (keys saved before the secrets store
-  // existed kept only the note; a lost encryption secret has the same
-  // effect) is cleared, so the panel tells the truth.
-  const [simliOnFile, otariOnFile, elevenlabsOnFile, openaiOnFile, geminiOnFile, anthropicOnFile, usage] = await Promise.all([
-    personHasKey(email, 'simli'),
+  const [otariOnFile, usage] = await Promise.all([
     personHasKey(email, 'otari'),
-    personHasKey(email, 'elevenlabs'),
-    personHasKey(email, 'openai'),
-    personHasKey(email, 'gemini'),
-    personHasKey(email, 'anthropic'),
     getPersonUsage(email),
   ])
-  let reconciled = false
-  if (profile.simliKeyRef && !simliOnFile) { profile.simliKeyRef = null; reconciled = true }
-  if (profile.otariKeyRef && !otariOnFile) { profile.otariKeyRef = null; reconciled = true }
-  if (profile.elevenlabsKeyRef && !elevenlabsOnFile) { profile.elevenlabsKeyRef = null; reconciled = true }
-  if (profile.openaiKeyRef && !openaiOnFile) { profile.openaiKeyRef = null; reconciled = true }
-  if (profile.geminiKeyRef && !geminiOnFile) { profile.geminiKeyRef = null; reconciled = true }
-  if (profile.anthropicKeyRef && !anthropicOnFile) { profile.anthropicKeyRef = null; reconciled = true }
+
+  // Reconcile display refs against the secrets store — but only on
+  // PROOF of absence. The probes keep three situations apart that a
+  // boolean "on file" check collapses into one: the slot is genuinely
+  // empty (keys saved before the secrets store existed kept only the
+  // note — those refs SHOULD clear, so the panel tells the truth),
+  // the read cannot be interpreted (Blob hiccup, unconfigured store,
+  // missing master key), and the slot is present but no longer
+  // decrypts. The collapsed check let one transient read failure
+  // during any Settings load permanently orphan every stored secret
+  // behind its ref. Now an uninterpretable read aborts the whole
+  // reconcile — refs stay intact, nothing is persisted, and the
+  // failure is logged. A present-but-undecryptable secret is a real
+  // failure, not an absence: its ref stays and it is logged
+  // distinctly, so the next occurrence is diagnosable from the logs
+  // instead of silent.
+  const KEY_REF_FIELDS = [
+    ['simli', 'simliKeyRef'],
+    ['otari', 'otariKeyRef'],
+    ['elevenlabs', 'elevenlabsKeyRef'],
+    ['openai', 'openaiKeyRef'],
+    ['gemini', 'geminiKeyRef'],
+    ['anthropic', 'anthropicKeyRef'],
+  ] as const
+  const probedKeys = KEY_REF_FIELDS.filter(([, field]) => profile[field])
+  const keyStates = await Promise.all(probedKeys.map(([kind]) => probePersonKey(email, kind)))
   // The same reconcile for MCP server tokens: a server whose token is
-  // not actually in the secrets store shows as tokenless, so Settings
+  // provably not in the secrets store shows as tokenless, so Settings
   // (and Nadia's "cannot connect yet" honesty) tells the truth.
-  if (profile.mcpServers.some((server) => server.tokenRef)) {
-    const tokenOnFile = await Promise.all(
-      profile.mcpServers.map((server) => (server.tokenRef ? personHasMcpToken(email, server.url) : Promise.resolve(true))),
-    )
-    profile.mcpServers.forEach((server, index) => {
-      if (server.tokenRef && !tokenOnFile[index]) { server.tokenRef = null; reconciled = true }
+  const probedTokens = profile.mcpServers.filter((server) => server.tokenRef)
+  const tokenStates = await Promise.all(probedTokens.map((server) => probeMcpToken(email, server.url)))
+
+  probedKeys.forEach(([kind], index) => {
+    if (keyStates[index] === 'undecryptable') {
+      console.error(`[profile] key present but undecryptable: ${kind}`)
+    }
+  })
+  probedTokens.forEach((server, index) => {
+    if (tokenStates[index] === 'undecryptable') {
+      console.error(`[profile] key present but undecryptable: mcp token for ${server.name}`)
+    }
+  })
+
+  if (keyStates.includes('unknown') || tokenStates.includes('unknown')) {
+    console.error('[profile] secrets read failed — refs preserved (state: unreadable)')
+  } else {
+    let reconciled = false
+    probedKeys.forEach(([, field], index) => {
+      if (keyStates[index] === 'absent') { profile[field] = null; reconciled = true }
     })
+    probedTokens.forEach((server, index) => {
+      if (tokenStates[index] === 'absent') { server.tokenRef = null; reconciled = true }
+    })
+    if (reconciled) await savePersonProfile(email, profile)
   }
-  if (reconciled) await savePersonProfile(email, profile)
 
   return NextResponse.json({
     profile,
