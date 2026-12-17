@@ -22,7 +22,7 @@ import { DEFAULT_PROFILE, personKeyFromEmail, type McpServerEntry } from '@/lib/
 import { MCP_PICKS, mcpPicksPromptBlock } from '@/lib/mcp-picks'
 import { FACE_IDS, FACE_OPTIONS, VOICE_IDS, VOICE_OPTIONS } from '@/lib/profile-options'
 import { resolveCoreMode } from '@/lib/core-mode'
-import { HOUSE_CALENDAR_SLUG, buildHouseCalendarConfig } from '@/lib/house-calendar'
+import { HOUSE_CALENDAR_SLUG, buildHouseCalendarConfig, recoverHouseCalendarConfig } from '@/lib/house-calendar'
 import { notifyBooking, notifyMessage } from '@/lib/notify'
 
 export const runtime = 'nodejs'
@@ -304,6 +304,11 @@ type ToolRegistry = {
   /** True when Glazyr was configured for this build but no Glazyr
    * client made it in — the registry works, but her browser is dark. */
   houseGlazyrMissing: boolean
+  /** True when the house calendar was configured for this build but
+   * no calendar client made it in — same degraded treatment: a
+   * transient handshake failure must not blind the front desk to
+   * Will's calendar for the full TTL either (Dec 16). */
+  houseCalendarMissing: boolean
 }
 const REGISTRY_TTL_MS = 10 * 60 * 1000
 const DEGRADED_REGISTRY_TTL_MS = 30 * 1000
@@ -331,6 +336,7 @@ async function buildToolRegistry(configs: McpServerConfig[]): Promise<ToolRegist
     clients: new Map(),
     callChains: new Map(),
     houseGlazyrMissing: false,
+    houseCalendarMissing: false,
   }
   const failures = new Map<string, string>()
   // One server's handshake + tool list, folded into the entry. Throws
@@ -384,18 +390,20 @@ async function buildToolRegistry(configs: McpServerConfig[]): Promise<ToolRegist
   entry.toolRegistry.set('house__leave_message_for_will', { serverSlug: 'house', toolName: 'leave_message_for_will' })
   entry.openAiTools.push(LEAVE_MESSAGE_TOOL)
   entry.houseGlazyrMissing = configs.some((config) => config.slug === 'glazyr') && !entry.clients.has('glazyr')
-  console.log(`[chat] tool registry built: servers in [${[...entry.clients.keys()].join(', ')}]${failures.size ? `; failed: ${[...failures].map(([slug, message]) => `${slug} (${message})`).join(', ')}` : ''}${entry.houseGlazyrMissing ? '; house Glazyr MISSING — degraded registry, brief cache only' : ''}`)
+  entry.houseCalendarMissing = configs.some((config) => config.slug === HOUSE_CALENDAR_SLUG) && !entry.clients.has(HOUSE_CALENDAR_SLUG)
+  console.log(`[chat] tool registry built: servers in [${[...entry.clients.keys()].join(', ')}]${failures.size ? `; failed: ${[...failures].map(([slug, message]) => `${slug} (${message})`).join(', ')}` : ''}${entry.houseGlazyrMissing ? '; house Glazyr MISSING — degraded registry, brief cache only' : ''}${entry.houseCalendarMissing ? '; house calendar MISSING — degraded registry, brief cache only' : ''}`)
   return entry
 }
 
 async function getToolRegistry(configs: McpServerConfig[]): Promise<ToolRegistry> {
   const key = registryCacheKey(configs)
   const cached = registryCache.get(key)
-  // A degraded registry (house Glazyr configured but missing) expires
-  // in seconds rather than the full TTL, so the next request on this
-  // instance gets a fresh build — and a fresh set of Glazyr retries —
-  // instead of ten minutes of a dark browser.
-  const ttl = cached?.houseGlazyrMissing ? DEGRADED_REGISTRY_TTL_MS : REGISTRY_TTL_MS
+  // A degraded registry (house Glazyr or the house calendar configured
+  // but missing) expires in seconds rather than the full TTL, so the
+  // next request on this instance gets a fresh build — and a fresh
+  // set of retries — instead of ten minutes of a dark browser or a
+  // front desk that cannot book.
+  const ttl = cached?.houseGlazyrMissing || cached?.houseCalendarMissing ? DEGRADED_REGISTRY_TTL_MS : REGISTRY_TTL_MS
   if (cached && Date.now() - cached.builtAt < ttl) return cached
   const pending = registryBuilds.get(key)
   if (pending) return pending
@@ -917,6 +925,33 @@ export async function POST(request: Request) {
     savedConfigs = await buildSavedServerConfigs(new Set(missingOAuth.map((saved) => saved.url)))
     registry = await getToolRegistry([...serverConfigs, ...savedConfigs])
   }
+  // House-calendar recovery, same reasoning: the calendar rides in
+  // serverConfigs, not savedServers, so the recovery above never
+  // sees it — yet its stored token can equally have stopped being
+  // accepted early. When it was configured for this build but did
+  // not make it into the registry, force ONE token refresh and ONE
+  // rebuild before writing it off for this turn. The refresh helper
+  // owns the logging and the needs-reconnect marking when the
+  // refresh itself is rejected.
+  if (houseCalendar && !registry.clients.has(HOUSE_CALENDAR_SLUG)) {
+    const recovered = await recoverHouseCalendarConfig().catch((reason) => {
+      console.error('[chat] house calendar recovery could not run:', reason instanceof Error ? reason.message : reason)
+      return null
+    })
+    if (recovered) {
+      const index = serverConfigs.findIndex((config) => config.slug === HOUSE_CALENDAR_SLUG)
+      if (index >= 0) {
+        serverConfigs[index] = {
+          slug: HOUSE_CALENDAR_SLUG,
+          name: recovered.name,
+          url: recovered.url,
+          headers: { authorization: `Bearer ${recovered.accessToken}` },
+          cacheTag: recovered.cacheTag,
+        }
+        registry = await getToolRegistry([...serverConfigs, ...savedConfigs])
+      }
+    }
+  }
   const openAiTools = registry.openAiTools
 
   // Which calendar world this conversation is in — stated plainly in
@@ -927,8 +962,22 @@ export async function POST(request: Request) {
       ? `\n\n## Will's calendar right now\nWill's business calendar IS connected to this conversation — its tools are listed with your other tools (they belong to "Will's Calendar"). Use them to check availability and book appointments, exactly as your charter's booking section describes.`
       : `\n\n## Will's calendar right now\nWill's calendar is connected in Settings but did not answer just now, so you have NO calendar tools in this conversation. Do not offer to check times or book — take a message instead (name, contact, topic) with the leave-a-message tool, and tell the visitor Will will confirm a time when he replies.`
 
+  // Today's date, computed on the server per request in Will's
+  // timezone. Nothing used to tell her the date at all, so the model
+  // filled the gap from stale priors — it told a visitor "It's
+  // currently December 18, 2024" (Dec 16) — and every "tomorrow" or
+  // "next Tuesday" a visitor says is interpreted against this line.
+  const todayLabel = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Chicago',
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(new Date())
+  const todayContext = `\n\n## Today\nToday is ${todayLabel} (America/Chicago). Anchor every relative date a visitor uses — "today", "tomorrow", "next Tuesday" — to this date.`
+
   const isSnapshotTurn = (messages.at(-1)?.content ?? '').startsWith('[Snapshot]')
-  const systemContent = charter + identityNote + personContext + RECEPTIONIST_INSTRUCTIONS + calendarContext + CHOICES_INSTRUCTIONS + SPOKEN_DELIVERY_INSTRUCTIONS + CAMERA_POINTER_INSTRUCTIONS + (openAiTools.length ? TOOLS_INSTRUCTIONS : '') + (isSnapshotTurn ? SNAPSHOT_INSTRUCTIONS : '')
+  const systemContent = charter + identityNote + personContext + RECEPTIONIST_INSTRUCTIONS + todayContext + calendarContext + CHOICES_INSTRUCTIONS + SPOKEN_DELIVERY_INSTRUCTIONS + CAMERA_POINTER_INSTRUCTIONS + (openAiTools.length ? TOOLS_INSTRUCTIONS : '') + (isSnapshotTurn ? SNAPSHOT_INSTRUCTIONS : '')
   const convo: Record<string, unknown>[] = [
     { role: 'system', content: systemContent },
     ...messages,
@@ -967,23 +1016,35 @@ export async function POST(request: Request) {
       // email to Will per turn, whichever tool fires first — a
       // booking's automatic summary covers a message left in the
       // same turn, and the message tool says so instead of sending
-      // a second email.
-      let frontDeskEmailSent = false
+      // a second email. The OUTCOME of that one attempt is what is
+      // remembered: a later call in the same turn may only say the
+      // email is on its way when the attempt actually sent. (The
+      // flag used to be set before the send, so a retry after a
+      // failed send was told the email was "already on its way" —
+      // a delivery claim for an email that never left. Dec 16.)
+      let frontDeskEmailOutcome: { sent: boolean } | null = null
       const runLeaveMessage = async (toolArgs: Record<string, unknown>): Promise<string> => {
         const name = typeof toolArgs.name === 'string' ? toolArgs.name.trim() : ''
         const topic = typeof toolArgs.topic === 'string' ? toolArgs.topic.trim() : ''
         const contact = typeof toolArgs.contact === 'string' && toolArgs.contact.trim() ? toolArgs.contact.trim() : undefined
         if (!name || !topic) return 'The message was NOT taken: a name and a topic are both required. Ask the visitor for the missing piece, then call the tool again.'
-        if (frontDeskEmailSent) return `Already covered: a summary email about this visitor is already on its way to Will from this conversation, and it includes what they told you. Confirm to ${name} that Will has their message — do not send another.`
-        frontDeskEmailSent = true
+        if (frontDeskEmailOutcome) {
+          return frontDeskEmailOutcome.sent
+            ? `Already covered: a summary email about this visitor is already on its way to Will from this conversation, and it includes what they told you. Confirm to ${name} that Will has their message — do not send another.`
+            : "Already attempted: the email to Will was tried once in this conversation and could NOT be sent — the email notification is not working on this deployment right now. Do not claim the message was delivered. Tell the visitor plainly, apologize, and give them Will's email address, will@glazyr.com, so they can reach him directly."
+        }
         const result = await notifyMessage({ name, topic, ...(contact ? { contact } : {}) })
+        frontDeskEmailOutcome = { sent: result.sent }
         if (result.sent) return `Message delivered: an email with ${name}'s message${contact ? ` and their contact (${contact})` : ''} is on its way to Will now. Confirm that to the visitor, warmly and briefly.`
         console.error('[chat] leave-message email did not send:', result.reason ?? 'unknown')
         return "The message could NOT be emailed to Will — the email notification is not working on this deployment right now. Tell the visitor plainly, apologize, and give them Will's email address, will@glazyr.com, so they can reach him directly. Do not claim the message was delivered."
       }
       const bookingEmailNote = async (toolArgs: Record<string, unknown>): Promise<string> => {
-        if (frontDeskEmailSent) return '\n\n[Front desk note: a summary email about this visitor is already on its way to Will from this conversation — no second email was sent. Just confirm the booking.]'
-        frontDeskEmailSent = true
+        if (frontDeskEmailOutcome) {
+          return frontDeskEmailOutcome.sent
+            ? '\n\n[Front desk note: a summary email about this visitor is already on its way to Will from this conversation — no second email was sent. Just confirm the booking.]'
+            : "\n\n[Front desk note: the booking IS real and on his calendar, but the email to Will was already attempted once in this conversation and could NOT be sent — email notification is not working on this deployment right now. Confirm the booking, and also give the visitor Will's email, will@glazyr.com, in case they want to reach him directly.]"
+        }
         const summary = typeof toolArgs.summary === 'string' ? toolArgs.summary : ''
         const parsed = /^Appointment:\s*(.+?)\s*[—–-]\s*(.+)$/.exec(summary)
         const description = typeof toolArgs.description === 'string' ? toolArgs.description : ''
@@ -1001,6 +1062,7 @@ export async function POST(request: Request) {
           timeZone: typeof toolArgs.timeZone === 'string' ? toolArgs.timeZone : 'America/Chicago',
           ...(summary ? { eventSummary: summary } : {}),
         })
+        frontDeskEmailOutcome = { sent: result.sent }
         if (result.sent) return '\n\n[Front desk note: the booking summary email to Will was sent automatically. Do not mention the email unless the visitor asks — just confirm the booking.]'
         console.error('[chat] booking summary email did not send:', result.reason ?? 'unknown')
         return "\n\n[Front desk note: the booking IS real and on his calendar, but the summary email to Will could NOT be sent — email notification is not working on this deployment right now. Confirm the booking, and also give the visitor Will's email, will@glazyr.com, in case they want to reach him directly.]"

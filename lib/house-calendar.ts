@@ -225,3 +225,48 @@ export async function buildHouseCalendarConfig(): Promise<HouseCalendarConfig | 
     cacheTag: `house:${record.connectedAt}:${record.expiresAt ?? ''}`,
   }
 }
+
+/**
+ * Recovery for the chat route's registry build: the calendar was
+ * configured for the build but its handshake failed, which can mean
+ * Google stopped accepting the stored access token early (revoked or
+ * rotated — the recorded expiry is only the provider's claim).
+ * Force ONE refresh now, regardless of the stored expiry, and
+ * return a fresh config for one rebuild — the same second chance a
+ * visitor's saved OAuth server gets in the chat route. A refresh the
+ * provider definitively rejects (400/401) marks the connection
+ * needs-reconnect, exactly like the expiry path above; a refresh
+ * that merely cannot reach Google leaves the record untouched and
+ * the calendar simply stays out for this turn.
+ */
+export async function recoverHouseCalendarConfig(): Promise<HouseCalendarConfig | null> {
+  const url = houseCalendarUrl()
+  const record = await getMcpOAuth(HOUSE_OWNER_EMAIL, url)
+  if (!record || record.status === 'needs-reconnect') return null
+  if (!record.refreshToken) {
+    console.error('[house-calendar] calendar handshake failed and no refresh token is on file — marking needs-reconnect')
+    await markMcpOAuthNeedsReconnect(HOUSE_OWNER_EMAIL, url)
+    return null
+  }
+  try {
+    const refreshed = await refreshOAuthTokens(record)
+    await saveMcpOAuth(HOUSE_OWNER_EMAIL, url, refreshed).catch(() => {
+      console.error('[house-calendar] recovery tokens could not be saved — the new token serves this turn only')
+    })
+    console.log('[house-calendar] calendar handshake had failed — tokens refreshed, rebuilding once')
+    return {
+      name: HOUSE_CALENDAR_NAME,
+      url,
+      accessToken: refreshed.accessToken,
+      cacheTag: `house:${refreshed.connectedAt}:${refreshed.expiresAt ?? ''}`,
+    }
+  } catch (reason) {
+    if (reason instanceof OAuthTokenError && (reason.status === 400 || reason.status === 401)) {
+      console.error(`[house-calendar] recovery refresh was rejected by Google (${reason.oauthError ?? 'no error code'}) — marking needs-reconnect`)
+      await markMcpOAuthNeedsReconnect(HOUSE_OWNER_EMAIL, url)
+      return null
+    }
+    console.error('[house-calendar] recovery refresh could not reach Google — the calendar stays out for this turn')
+    return null
+  }
+}
