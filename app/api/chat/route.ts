@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { getCharter } from '@/lib/charter'
+import { getLabBrief } from '@/lib/lab-brief'
 import {
   FREE_TIER_HOUSE_REPLIES_PER_MONTH,
   ensurePersonHome,
@@ -566,6 +567,8 @@ export async function POST(request: Request) {
 
   let charter: string
   try { charter = getCharter() } catch { return NextResponse.json({ error: 'Nadia’s chat service is not configured.' }, { status: 503 }) }
+  let labBrief: string
+  try { labBrief = getLabBrief() } catch { return NextResponse.json({ error: 'Nadia’s chat service is not configured.' }, { status: 503 }) }
 
   // Signed-in visitors get their per-person context: their charter
   // additions and what Nadia remembers about them. Anonymous visitors
@@ -1024,7 +1027,7 @@ export async function POST(request: Request) {
   const todayContext = `\n\n## Today\nToday is ${todayLabel} (America/Chicago). Anchor every relative date a visitor uses — "today", "tomorrow", "next Tuesday" — to this date.`
 
   const isSnapshotTurn = (messages.at(-1)?.content ?? '').startsWith('[Snapshot]')
-  const systemContent = charter + identityNote + personContext + RECEPTIONIST_INSTRUCTIONS + todayContext + calendarContext + VERIFIED_DATA_CONTEXT + CHART_INSTRUCTIONS + CHOICES_INSTRUCTIONS + SPOKEN_DELIVERY_INSTRUCTIONS + CAMERA_POINTER_INSTRUCTIONS + (openAiTools.length ? TOOLS_INSTRUCTIONS : '') + (isSnapshotTurn ? SNAPSHOT_INSTRUCTIONS : '')
+  const systemContent = charter + identityNote + personContext + RECEPTIONIST_INSTRUCTIONS + todayContext + calendarContext + VERIFIED_DATA_CONTEXT + `\n\n${labBrief}` + CHART_INSTRUCTIONS + CHOICES_INSTRUCTIONS + SPOKEN_DELIVERY_INSTRUCTIONS + CAMERA_POINTER_INSTRUCTIONS + (openAiTools.length ? TOOLS_INSTRUCTIONS : '') + (isSnapshotTurn ? SNAPSHOT_INSTRUCTIONS : '')
   const convo: Record<string, unknown>[] = [
     { role: 'system', content: systemContent },
     ...messages,
@@ -1364,6 +1367,7 @@ export async function POST(request: Request) {
           const grounded = isChartGrounded(chart, {
             contextTexts: [
               VERIFIED_DATA_CONTEXT,
+              labBrief,
               personMemoryText,
               personCharterAdditionsText,
               ...messages.map((m) => m.content),

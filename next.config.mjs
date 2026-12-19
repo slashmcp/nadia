@@ -4,7 +4,7 @@ const nextConfig = {
     ignoreBuildErrors: true,
   },
   outputFileTracingIncludes: {
-    '/api/chat': ['./CHARTER.md'],
+    '/api/chat': ['./CHARTER.md', './nadia-lab-brief.md'],
   },
   images: {
     unoptimized: true,
