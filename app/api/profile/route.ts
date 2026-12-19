@@ -582,6 +582,12 @@ export async function PUT(request: Request) {
     }
     next.goals = fields.goals
   }
+  if ('captionsOn' in fields) {
+    if (typeof fields.captionsOn !== 'boolean') {
+      return badRequest('captionsOn must be true or false.')
+    }
+    next.captionsOn = fields.captionsOn
+  }
   // Memory is the person's own file, edited whole from Settings. Unlike
   // the background saves, this write reports failure: a person deleting a
   // line must be told if the delete did not land.

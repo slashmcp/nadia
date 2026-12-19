@@ -24,6 +24,7 @@ import { FACE_IDS, FACE_OPTIONS, VOICE_IDS, VOICE_OPTIONS } from '@/lib/profile-
 import { resolveCoreMode } from '@/lib/core-mode'
 import { HOUSE_CALENDAR_SLUG, buildHouseCalendarConfig, recoverHouseCalendarConfig } from '@/lib/house-calendar'
 import { notifyBooking, notifyMessage } from '@/lib/notify'
+import { extractChartSpec, isChartGrounded, safeEmitLength, type ChartSpec } from '@/lib/chart'
 
 export const runtime = 'nodejs'
 export const maxDuration = 60
@@ -176,6 +177,48 @@ const SPOKEN_DELIVERY_INSTRUCTIONS = `
 
 ## Showing, not spelling
 Your words are spoken aloud AND shown on screen, where links become buttons and code appears in a copyable box below the conversation. So never read a URL or a command aloud, and never spell one out. When you give a link, say "visit the site below" — the link itself becomes the button. When you give a command or code, put it in backticks (a fenced block for several lines) and say "paste the code below" or "run the command below". Keep your spoken sentences complete and natural without the code itself in them — the box carries the code.`
+
+// Verified figures Nadia actually has on hand (from glazyr.com,
+// glazyr.com/benchmarks, and lib/bazaar/config.ts). Only share these
+// when the visitor explicitly asks — never pitch or volunteer them
+// unsolicited, and never mention internal project names.
+const VERIFIED_DATA_CONTEXT = `
+
+## Verified reference data (share only when explicitly asked)
+Use these exact measured figures only when the visitor asks for them. Do not pitch them or volunteer them unsolicited.
+
+Glazyr 4-task browser benchmark (total tokens across the same 4 web tasks):
+- Glazyr: 52790 tokens (52,790)
+- Playwright MCP: 312403 tokens (312,403 — 5.9x Glazyr)
+- Raw CDP: 3885586 tokens (3,885,586 — 74x Glazyr)
+- Benchmarks link (only if explicitly asked): https://glazyr.com/benchmarks?ref=nadia
+
+Glazyr single-article benchmark (Wikipedia Chromium page token cost):
+- Glazyr (aggressive): 10501 tokens (10,501)
+- Glazyr (standard): 15343 tokens (15,343)
+- CDP Accessibility Fetch: 57108 tokens (57,108)
+
+Glazyr perception latency benchmark (2,000 samples):
+- Glazyr SHM Peek median (p50): 0.8 microseconds (p95: 1.2 microseconds)
+- Glazyr MCP stack median: 28 ms
+- CDP Sidecar baseline median: 38.7 ms
+- Large page (10k nodes) latency: CDP 1521 ms vs Glazyr MCP 28 ms
+
+Nadia Bazaar (x402 per-call pricing, USDC on Base):
+- Glazyr Semantic Read: 0.005 USDC ($0.005)
+- Glazyr Verdict: 0.02 USDC ($0.02)`
+
+const CHART_INSTRUCTIONS = `
+
+## Charts from real data
+When the visitor asks a question comparing numbers, trends, benchmarks, Bazaar pricing, or lab/tool figures — or asks for a chart or graph — AND you have exact numbers in Verified reference data above, a tool result in this conversation, your memory of this signed-in person, or the visitor's own messages, include exactly one [CHART: ...] line at the end of your reply (before any [CHOICES:] line):
+[CHART: {"type":"bar","title":"<short title>","labels":["Label 1","Label 2"],"values":[123,456],"unit":"<optional unit>"}]
+Rules:
+- Use "bar" for comparisons across categories; use "line" for trends or sequences over time or ordered points.
+- Keep labels short (1 to 3 words) so they are easy to read on a phone.
+- Every item in "values" MUST be a plain JSON number (no commas, no quotes) matching the source data EXACTLY — never rounded, estimated, or invented.
+- Keep your spoken reply brief (one or two short sentences) and never mention or read out the [CHART: ...] tag itself.
+- If you do NOT have real numbers for what the visitor asked, say plainly that you don't have that data, do NOT guess or invent numbers, and emit NO [CHART: ...] line.`
 
 const MEMORY_PROPOSAL_PATTERN = /\n?\[REMEMBER:\s*([^\]\n]{1,500})\]\s*$/
 
@@ -529,6 +572,8 @@ export async function POST(request: Request) {
   // (and everyone, until the Blob store is provisioned) get neither.
   const email = session?.user?.email ?? ''
   let personContext = ''
+  let personMemoryText = ''
+  let personCharterAdditionsText = ''
   let pendingSetupOffer: SetupOffer | null = null
   let savedServers: McpServerEntry[] = []
   let brainPreference: 'house' | 'mine' = 'house'
@@ -543,6 +588,8 @@ export async function POST(request: Request) {
     brainPreference = profile.brainPreference
     const additions = (charterAdditionsFile || profile.charterAdditions).trim()
     const remembered = memory.trim()
+    personCharterAdditionsText = additions
+    personMemoryText = remembered
     if (additions) personContext += `\n\n## This person's additions to the charter\n${additions}`
     if (remembered) personContext += `\n\n## What you remember about this person\n${remembered}`
     if (profile.goals) personContext += `\n\n## What this person wants to achieve\n${profile.goals}\nOrder your setup suggestions by this: whichever missing key or tool serves their goal comes first, framed in terms of the goal — what it lets them do — never as a generic upgrade.`
@@ -977,7 +1024,7 @@ export async function POST(request: Request) {
   const todayContext = `\n\n## Today\nToday is ${todayLabel} (America/Chicago). Anchor every relative date a visitor uses — "today", "tomorrow", "next Tuesday" — to this date.`
 
   const isSnapshotTurn = (messages.at(-1)?.content ?? '').startsWith('[Snapshot]')
-  const systemContent = charter + identityNote + personContext + RECEPTIONIST_INSTRUCTIONS + todayContext + calendarContext + CHOICES_INSTRUCTIONS + SPOKEN_DELIVERY_INSTRUCTIONS + CAMERA_POINTER_INSTRUCTIONS + (openAiTools.length ? TOOLS_INSTRUCTIONS : '') + (isSnapshotTurn ? SNAPSHOT_INSTRUCTIONS : '')
+  const systemContent = charter + identityNote + personContext + RECEPTIONIST_INSTRUCTIONS + todayContext + calendarContext + VERIFIED_DATA_CONTEXT + CHART_INSTRUCTIONS + CHOICES_INSTRUCTIONS + SPOKEN_DELIVERY_INSTRUCTIONS + CAMERA_POINTER_INSTRUCTIONS + (openAiTools.length ? TOOLS_INSTRUCTIONS : '') + (isSnapshotTurn ? SNAPSHOT_INSTRUCTIONS : '')
   const convo: Record<string, unknown>[] = [
     { role: 'system', content: systemContent },
     ...messages,
@@ -1071,7 +1118,8 @@ export async function POST(request: Request) {
         attempt: BrainAttempt,
         attemptConvo: Record<string, unknown>[],
         progress: { emitted: number },
-      ): Promise<{ text: string; emitted: number }> => {
+      ): Promise<{ text: string; emitted: number; toolTexts: string[] }> => {
+        const toolTexts: string[] = []
         for (let round = 0; round <= 3; round += 1) {
           if (request.signal.aborted) { clientGone = true; throw new ClientGoneError() }
           const upstream = await fetch(attempt.endpoint, {
@@ -1082,7 +1130,7 @@ export async function POST(request: Request) {
               messages: attemptConvo,
               ...(attempt.temperature !== undefined ? { temperature: attempt.temperature } : {}),
               ...(attempt.reasoningEffort ? { reasoning_effort: attempt.reasoningEffort } : {}),
-              [attempt.tokenLimitField]: 220,
+              [attempt.tokenLimitField]: 480,
               stream: true,
               ...(openAiTools.length && attempt.sendTools ? { tools: openAiTools, tool_choice: 'auto' } : {}),
             }),
@@ -1235,6 +1283,7 @@ export async function POST(request: Request) {
                   content += await bookingEmailNote(args)
                 }
               }
+              toolTexts.push(content)
               attemptConvo.push({ role: 'tool', tool_call_id: call.id || '', content })
             }
             // Anything the visitor saw or heard from this round was a
@@ -1243,14 +1292,15 @@ export async function POST(request: Request) {
             progress.emitted = 0
             continue
           }
-          return { text: roundText, emitted }
+          return { text: roundText, emitted, toolTexts }
         }
-        return { text: '', emitted: 0 }
+        return { text: '', emitted: 0, toolTexts }
       }
       try {
         let servedAttempt: BrainAttempt | null = null
         let finalText: string | null = null
         let finalEmitted = 0
+        let finalToolTexts: string[] = []
         for (let index = 0; index < attempts.length; index += 1) {
           const attempt = attempts[index]
           const progress = { emitted: 0 }
@@ -1275,6 +1325,7 @@ export async function POST(request: Request) {
             servedAttempt = attempt
             finalText = result.text
             finalEmitted = result.emitted
+            finalToolTexts = result.toolTexts
             break
           } catch (err) {
             if (err instanceof ClientGoneError) { finish(); return }
@@ -1307,11 +1358,29 @@ export async function POST(request: Request) {
           finish()
           return
         }
-        const withChoices = extractChoices(finalText.trim())
+        const withChart = extractChartSpec(finalText.trim())
+        let chart: ChartSpec | null = withChart.chart
+        if (chart) {
+          const grounded = isChartGrounded(chart, {
+            contextTexts: [
+              VERIFIED_DATA_CONTEXT,
+              personMemoryText,
+              personCharterAdditionsText,
+              ...messages.map((m) => m.content),
+            ],
+            toolTexts: finalToolTexts,
+          })
+          if (!grounded) {
+            console.error(`[chat] dropped ungrounded chart "${chart.title}" with values [${chart.values.join(', ')}]`)
+            chart = null
+          }
+        }
+        const withChoices = extractChoices(withChart.reply)
         const afterSetting = email ? extractSettingProposal(withChoices.reply) : { reply: withChoices.reply, setting: null }
         const extracted = email ? extractMemoryProposal(afterSetting.reply) : { reply: afterSetting.reply, proposal: null }
         const proposal = extracted.proposal
         let reply = extracted.reply
+        if (!reply && chart) reply = 'Here is the chart.'
         const setting = afterSetting.setting
         let choices = withChoices.choices
         // The route-guaranteed setup offer: her words may or may not
@@ -1347,6 +1416,7 @@ export async function POST(request: Request) {
         send({
           type: 'done',
           reply,
+          ...(chart ? { chart } : {}),
           ...(proposal ? { memoryProposal: proposal } : {}),
           ...(setting ? { settingProposal: setting } : {}),
           ...(choices.length ? { choices } : {}),
@@ -1363,20 +1433,4 @@ export async function POST(request: Request) {
   return new Response(stream, {
     headers: { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' },
   })
-}
-
-/**
- * How much of the round's text may be shown now. Everything is safe
- * except a trailing bracket line that could still become a [CHOICES:]
- * or [REMEMBER:] marker — those end the reply and are stripped, so
- * emission stops at the line's start until the text proves otherwise.
- */
-function safeEmitLength(text: string): number {
-  const markerStart = (tail: string) =>
-    tail.startsWith('[CHOICES:') || tail.startsWith('[REMEMBER:') || tail.startsWith('[SETTING:') ||
-    '[CHOICES:'.startsWith(tail) || '[REMEMBER:'.startsWith(tail) || '[SETTING:'.startsWith(tail)
-  const bracket = text.lastIndexOf('\n[')
-  if (bracket >= 0) return markerStart(text.slice(bracket + 1)) ? bracket : text.length
-  if (text.startsWith('[') && markerStart(text)) return 0
-  return text.length
 }

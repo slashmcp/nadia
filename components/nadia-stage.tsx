@@ -6,9 +6,20 @@ import jsQR from 'jsqr'
 import { LogLevel, SimliClient } from 'simli-client'
 import { signIn, signOut, useSession } from 'next-auth/react'
 import { SettingsPanel } from './settings-panel'
+import { NadiaChart } from './nadia-chart'
+import { extractChartSpec, parseChartSpec, type ChartSpec } from '@/lib/chart'
 
 type Status = 'Connecting' | 'Ready' | 'Offline'
 type Message = { role: 'user' | 'assistant'; content: string }
+type TranscriptEntry = {
+  id: string
+  speaker: 'nadia' | 'you'
+  text: string
+  chart?: ChartSpec | null
+  thumbnailUrl?: string | null
+  streaming?: boolean
+}
+const DEFAULT_VISIBLE_CAPTION_LINES = 4
 type ReplyChoice = { label: string; message?: string; url?: string; action?: 'signin' | 'mcp-proof' | 'x402-proof' }
 type MemoryProposalState = { text: string; state: 'pending' | 'saving' | 'saved' | 'error' }
 
@@ -198,7 +209,7 @@ function extractSnippet(text: string): string | null {
 // at them ("paste the code below"). Speech gets the text with fenced
 // blocks, code spans, and URLs removed.
 function cleanForSpeech(text: string): string {
-  return text
+  return extractChartSpec(text).reply
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`[^`\n]*`/g, ' ')
     .replace(/`/g, '')
@@ -206,6 +217,25 @@ function cleanForSpeech(text: string): string {
     .replace(/https?:\/\/\S+/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim()
+}
+
+// Local-only session thumbnail for "Show Nadia": rendered straight
+// from the in-memory capture canvas, never uploaded or persisted.
+function makeSnapshotThumbnail(captureCanvas: HTMLCanvasElement): string | null {
+  try {
+    const maxEdge = Math.max(captureCanvas.width, captureCanvas.height)
+    if (!maxEdge) return null
+    const scale = Math.min(1, 320 / maxEdge)
+    const thumbCanvas = document.createElement('canvas')
+    thumbCanvas.width = Math.max(1, Math.round(captureCanvas.width * scale))
+    thumbCanvas.height = Math.max(1, Math.round(captureCanvas.height * scale))
+    const thumbContext = thumbCanvas.getContext('2d')
+    if (!thumbContext) return null
+    thumbContext.drawImage(captureCanvas, 0, 0, thumbCanvas.width, thumbCanvas.height)
+    return thumbCanvas.toDataURL('image/jpeg', 0.78)
+  } catch {
+    return null
+  }
 }
 
 function splitSentences(text: string): string[] {
@@ -273,7 +303,16 @@ export function NadiaStage() {
   const [loaderMounted, setLoaderMounted] = useState(true)
   const [loaderLeaving, setLoaderLeaving] = useState(false)
   const [captionsOn, setCaptionsOn] = useState(true)
-  const [caption, setCaption] = useState('')
+  const [captionsReady, setCaptionsReady] = useState(false)
+  const [transcript, setTranscript] = useState<TranscriptEntry[]>([])
+  const [showEarlier, setShowEarlier] = useState(false)
+  const captionBoxRef = useRef<HTMLDivElement | null>(null)
+  const entrySeqRef = useRef(0)
+  const captionsOnRef = useRef(true)
+  const captionsUserToggledRef = useRef(false)
+  const loadedCaptionsEmailRef = useRef<string | null>(null)
+  const captionsSaveChainRef = useRef<Promise<void>>(Promise.resolve())
+  const captionsPendingSaveRef = useRef<boolean | null>(null)
   const [isListening, setIsListening] = useState(false)
   const [cameraOpen, setCameraOpen] = useState(false)
   const [photoFallback, setPhotoFallback] = useState(false)
@@ -297,7 +336,8 @@ export function NadiaStage() {
   const [accountMenuOpen, setAccountMenuOpen] = useState(false)
   const [avatarBroken, setAvatarBroken] = useState(false)
   const accountMenuRef = useRef<HTMLDivElement | null>(null)
-  const { data: session } = useSession()
+  const { data: session, status: sessionStatus } = useSession()
+  const sessionEmail = session?.user?.email ?? ''
 
   useEffect(() => {
     if (!accountMenuOpen) return
@@ -313,36 +353,98 @@ export function NadiaStage() {
     }
   }, [accountMenuOpen])
 
-  // Captions start ON - deterministically, on every entry into the
-  // page. The toggle is plain component state with no persistence
-  // anywhere in the app (no localStorage/sessionStorage, no service
-  // worker - verified Dec 15), and the initial state is true, so a
-  // navigation-type entry can never land captions-off: the pageshow
-  // reset below covers cold loads, reloads, and bfcache restores
-  // (proven headlessly Dec 16: toggle off, navigate away, history
-  // back - captions come back on). The hole the Dec 15 fix missed is
-  // the entry that is not a navigation at all: a long-lived tab Will
-  // returns to - tab switch, app resume, window refocus - where the
-  // page instance never died, no pageshow ever fires, and whatever
-  // state the toggle was last left in is still sitting there when he
-  // "opens" her (the CC button sits one tap away from the account
-  // button he was working through). Resetting on visibilitychange
-  // (to visible) and on window focus as well makes every kind of
-  // entry land captions-on; within a visit, while he is looking at
-  // the page, the toggle still works exactly as before.
+  // Caption toggle memory: signed-in users keep their saved preference
+  // across visits, reloads, and focus returns; anonymous visitors
+  // default to captions ON. Keyed on primitive sessionStatus + email
+  // so NextAuth focus refreshes never overwrite an active toggle.
   useEffect(() => {
-    const resetCaptions = () => setCaptionsOn(true)
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') resetCaptions()
+    if (sessionStatus === 'loading') return
+    if (sessionStatus === 'unauthenticated' || !sessionEmail) {
+      if (loadedCaptionsEmailRef.current !== null) {
+        captionsOnRef.current = true
+        setCaptionsOn(true)
+      }
+      loadedCaptionsEmailRef.current = null
+      setCaptionsReady(true)
+      return
     }
-    window.addEventListener('pageshow', resetCaptions)
-    window.addEventListener('focus', resetCaptions)
-    document.addEventListener('visibilitychange', onVisibilityChange)
-    return () => {
-      window.removeEventListener('pageshow', resetCaptions)
-      window.removeEventListener('focus', resetCaptions)
-      document.removeEventListener('visibilitychange', onVisibilityChange)
+    if (loadedCaptionsEmailRef.current === sessionEmail) {
+      setCaptionsReady(true)
+      return
     }
+    loadedCaptionsEmailRef.current = sessionEmail
+    captionsUserToggledRef.current = false
+    let cancelled = false
+    void (async () => {
+      try {
+        const response = await fetch('/api/profile', { cache: 'no-store' })
+        if (!response.ok) return
+        const data = (await response.json().catch(() => null)) as { profile?: { captionsOn?: unknown } } | null
+        if (!cancelled && !captionsUserToggledRef.current && typeof data?.profile?.captionsOn === 'boolean') {
+          captionsOnRef.current = data.profile.captionsOn
+          setCaptionsOn(data.profile.captionsOn)
+        }
+      } catch {
+        // Leave default ON if the profile could not be read.
+      } finally {
+        if (!cancelled) setCaptionsReady(true)
+      }
+    })()
+    return () => { cancelled = true }
+  }, [sessionStatus, sessionEmail])
+
+  const persistCaptionsOn = useCallback((next: boolean) => {
+    captionsPendingSaveRef.current = next
+    captionsSaveChainRef.current = captionsSaveChainRef.current.then(async () => {
+      while (captionsPendingSaveRef.current !== null) {
+        const value = captionsPendingSaveRef.current
+        captionsPendingSaveRef.current = null
+        try {
+          await fetch('/api/profile', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ profile: { captionsOn: value } }),
+            keepalive: true,
+          })
+        } catch {
+          // Keep the in-session toggle intact even if the network fails.
+        }
+      }
+    })
+  }, [])
+
+  const toggleCaptions = useCallback(() => {
+    const next = !captionsOnRef.current
+    captionsOnRef.current = next
+    captionsUserToggledRef.current = true
+    setCaptionsReady(true)
+    setCaptionsOn(next)
+    if (sessionEmail) persistCaptionsOn(next)
+  }, [persistCaptionsOn, sessionEmail])
+
+  const nextEntryId = useCallback(() => {
+    entrySeqRef.current += 1
+    return `t-${entrySeqRef.current}`
+  }, [])
+
+  const appendTranscript = useCallback((entry: Omit<TranscriptEntry, 'id'> & { id?: string }): string => {
+    const id = entry.id ?? nextEntryId()
+    setTranscript((current) => [...current, { ...entry, id }])
+    return id
+  }, [nextEntryId])
+
+  const upsertTranscript = useCallback((id: string, entry: Omit<TranscriptEntry, 'id'>) => {
+    setTranscript((current) => {
+      const index = current.findIndex((item) => item.id === id)
+      if (index === -1) return [...current, { ...entry, id }]
+      const next = [...current]
+      next[index] = { ...entry, id }
+      return next
+    })
+  }, [])
+
+  const removeTranscript = useCallback((id: string) => {
+    setTranscript((current) => current.filter((item) => item.id !== id))
   }, [])
 
   const orderedSuggestions: Suggestion[] = [...baseSuggestions]
@@ -693,10 +795,10 @@ export function NadiaStage() {
     }
   }, [])
 
-  // Speak a complete text (the greeting): caption it and queue its
-  // sentences through the same pump the streamed replies use.
+  // Speak a complete text (the greeting): queue its sentences through
+  // the same pump the streamed replies use. Transcript entries are
+  // managed explicitly by callers so speakers and attachments stay accurate.
   const speakText = useCallback((text: string) => {
-    setCaption(text)
     const gen = speechGenRef.current
     const sentences = splitSentences(cleanForSpeech(text))
     if (!sentences.length) {
@@ -725,7 +827,8 @@ export function NadiaStage() {
       ? 'One moment — I’m calling DeepWiki now, a public MCP server I don’t run.'
       : 'One moment — I’m asking my Bazaar endpoint for its live payment terms.'
     setMessages((current) => [...current, { role: 'user', content: label }])
-    setCaption(pending)
+    appendTranscript({ speaker: 'you', text: label })
+    const proofReplyId = appendTranscript({ speaker: 'nadia', text: pending, streaming: true })
     setIsThinking(true)
     speakText(pending)
     const otherChoice: ReplyChoice = kind === 'mcp'
@@ -749,7 +852,7 @@ export function NadiaStage() {
         final = `Here is the live answer: my Bazaar endpoint replied HTTP ${challenge.status} Payment Required — ${challenge.priceUsdc} ${challenge.assetName} on Base (${challenge.network}), payable to ${challenge.payTo}. One real sale has already settled under receipt ${receipt.receiptId}: [verify the settlement on BaseScan](${receipt.basescanUrl}). That proves the terms are real and the settlement is machine-to-machine, in USDC on Base.`
       }
       setMessages((current) => [...current, { role: 'assistant', content: final }])
-      setCaption(final)
+      upsertTranscript(proofReplyId, { speaker: 'nadia', text: final, streaming: false })
       setReplyChoices([otherChoice, { label: 'Get started', message: 'Get started' }])
       stopSpeech()
       if (kind === 'mcp') {
@@ -764,7 +867,7 @@ export function NadiaStage() {
         ? 'That live tool call didn’t come back just now. We can try the other proof, or get started.'
         : 'I couldn’t fetch the live payment terms just now. We can try the other proof, or get started.'
       setMessages((current) => [...current, { role: 'assistant', content: failure }])
-      setCaption(failure)
+      upsertTranscript(proofReplyId, { speaker: 'nadia', text: failure, streaming: false })
       setReplyChoices([otherChoice, { label: 'Get started', message: 'Get started' }])
       stopSpeech()
       speakText(failure)
@@ -773,9 +876,9 @@ export function NadiaStage() {
       setProofRunning(false)
       setIsThinking(false)
     }
-  }, [enqueueSentence, speakText, stopSpeech])
+  }, [appendTranscript, enqueueSentence, speakText, stopSpeech, upsertTranscript])
 
-  const sendMessage = useCallback(async (text: string) => {
+  const sendMessage = useCallback(async (text: string, options?: { skipTranscriptUserAppend?: boolean }) => {
     const trimmed = text.trim().slice(0, 2000)
     if (!trimmed || isThinking || proofRunningRef.current) return
     // A new message silences whatever the last reply still had queued.
@@ -788,7 +891,11 @@ export function NadiaStage() {
     setReplyChoices([])
     const nextMessages: Message[] = [...messages, { role: 'user', content: trimmed }]
     setMessages(nextMessages)
-    setCaption('')
+    if (!options?.skipTranscriptUserAppend) {
+      appendTranscript({ speaker: 'you', text: trimmed })
+    }
+    const assistantEntryId = nextEntryId()
+    let sawDone = false
     setIsThinking(true)
 
     const parseChoices = (raw: unknown): ReplyChoice[] => {
@@ -812,9 +919,10 @@ export function NadiaStage() {
         setNotice('Your free chats are nearly used up — add an LLM key of your own in Settings (Otari, OpenAI, Gemini, or Anthropic) and Nadia keeps running on your key.')
       }
     }
-    const applyDone = (data: { reply: string; memoryProposal?: unknown; settingProposal?: unknown; choices?: unknown; tier?: unknown }) => {
+    const applyDone = (data: { reply: string; chart?: unknown; memoryProposal?: unknown; settingProposal?: unknown; choices?: unknown; tier?: unknown }) => {
+      const chart = parseChartSpec(data.chart)
       setMessages((current) => [...current, { role: 'assistant', content: data.reply }])
-      setCaption(data.reply)
+      upsertTranscript(assistantEntryId, { speaker: 'nadia', text: data.reply, chart, streaming: false })
       if (typeof data.memoryProposal === 'string' && data.memoryProposal) {
         setMemoryProposal({ text: data.memoryProposal, state: 'pending' })
       }
@@ -879,7 +987,7 @@ export function NadiaStage() {
         // Errors known before generation starts arrive as plain JSON
         // (and so does any older deployment's whole reply).
         const data = (await response.json().catch(() => null)) as {
-          reply?: unknown; error?: unknown; code?: unknown; memoryProposal?: unknown; settingProposal?: unknown; choices?: unknown; tier?: unknown
+          reply?: unknown; chart?: unknown; error?: unknown; code?: unknown; memoryProposal?: unknown; settingProposal?: unknown; choices?: unknown; tier?: unknown
         } | null
         if (!response.ok || !data || typeof data.reply !== 'string') {
           // The free-tier pause is a system notice, not a reply from
@@ -891,7 +999,8 @@ export function NadiaStage() {
           }
           throw new Error(typeof data?.error === 'string' && data.error ? data.error : 'Nadia is unavailable right now.')
         }
-        applyDone({ reply: data.reply, memoryProposal: data.memoryProposal, settingProposal: data.settingProposal, choices: data.choices, tier: data.tier })
+        sawDone = true
+        applyDone({ reply: data.reply, chart: data.chart, memoryProposal: data.memoryProposal, settingProposal: data.settingProposal, choices: data.choices, tier: data.tier })
         speakText(data.reply)
         if (!speechRunningRef.current && !speechQueueRef.current.length) setIsThinking(false)
         return
@@ -904,17 +1013,16 @@ export function NadiaStage() {
       const decoder = new TextDecoder()
       let ndBuffer = ''
       let streamed = ''
-      let sawDone = false
       let streamError: string | null = null
       const handleEvent = (event: Record<string, unknown>) => {
         if (event.type === 'delta' && typeof event.text === 'string') {
           streamed += event.text
-          setCaption(streamed)
+          upsertTranscript(assistantEntryId, { speaker: 'nadia', text: streamed, streaming: true })
           speechBuffer += event.text
           drainSpeech(false)
         } else if (event.type === 'reset') {
           streamed = ''
-          setCaption('')
+          removeTranscript(assistantEntryId)
           speechBuffer = ''
           fenceOpen = false
           spokeAny = false
@@ -923,7 +1031,7 @@ export function NadiaStage() {
           streamError = typeof event.error === 'string' && event.error ? event.error : 'Nadia is unavailable right now.'
         } else if (event.type === 'done' && typeof event.reply === 'string') {
           sawDone = true
-          applyDone({ reply: event.reply, memoryProposal: event.memoryProposal, settingProposal: event.settingProposal, choices: event.choices, tier: event.tier })
+          applyDone({ reply: event.reply, chart: event.chart, memoryProposal: event.memoryProposal, settingProposal: event.settingProposal, choices: event.choices, tier: event.tier })
           drainSpeech(true)
           if (!spokeAny) enqueueSentence(gen, 'Here you go — it is in the box below.')
           if (!speechRunningRef.current && !speechQueueRef.current.length) setIsThinking(false)
@@ -944,10 +1052,11 @@ export function NadiaStage() {
       if (streamError) throw new Error(streamError)
       if (!sawDone) throw new Error('Nadia is unavailable right now.')
     } catch (reason) {
+      if (!sawDone) removeTranscript(assistantEntryId)
       setIsThinking(false)
       setError(reason instanceof Error ? reason.message : 'I couldn’t send that just now.')
     }
-  }, [isThinking, messages, stopSpeech, enqueueSentence, speakText])
+  }, [appendTranscript, enqueueSentence, isThinking, messages, nextEntryId, removeTranscript, speakText, stopSpeech, upsertTranscript])
 
   // Memory writes only on the person's approval (charter). A decline
   // simply dismisses the proposal — nothing is written, no receipt.
@@ -1029,9 +1138,10 @@ export function NadiaStage() {
   useEffect(() => {
     if ((status === 'Ready' || status === 'Offline') && !greetingSentRef.current) {
       greetingSentRef.current = true
+      appendTranscript({ speaker: 'nadia', text: initialGreeting })
       speakText(initialGreeting)
     }
-  }, [status, speakText])
+  }, [appendTranscript, status, speakText])
 
   const startRecording = useCallback(async () => {
     if (isListening || isThinking) return
@@ -1122,10 +1232,10 @@ export function NadiaStage() {
   // camera permission at all. No error codes, no dead button.
   const offerPhotoFallback = useCallback((sentence: string) => {
     setMessages((current) => [...current, { role: 'assistant', content: sentence }])
-    setCaption(sentence)
+    appendTranscript({ speaker: 'nadia', text: sentence })
     speakText(sentence)
     setPhotoFallback(true)
-  }, [speakText])
+  }, [appendTranscript, speakText])
 
   const openCamera = useCallback(async () => {
     if (cameraOpen || isThinking || proofRunningRef.current) return
@@ -1188,6 +1298,8 @@ export function NadiaStage() {
   // rides into the conversation.
   const processSnapshotCanvas = useCallback(async (captureCanvas: HTMLCanvasElement) => {
     const question = input.trim()
+    const thumbnailUrl = makeSnapshotThumbnail(captureCanvas)
+    appendTranscript({ speaker: 'you', text: question || 'Showed a photo', thumbnailUrl })
     setSeeing(true)
     setError('')
     try {
@@ -1220,13 +1332,13 @@ export function NadiaStage() {
           : '\nPlease read those contents back to me exactly, word for word, and tell me what kind of code it is.'
       }
       if (question) composed += `\nMy question about it: ${question}`
-      await sendMessage(composed.slice(0, 2000))
+      await sendMessage(composed.slice(0, 2000), { skipTranscriptUserAppend: true })
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'I couldn’t look at that photo just now — please try again.')
     } finally {
       setSeeing(false)
     }
-  }, [input, sendMessage])
+  }, [appendTranscript, input, sendMessage])
 
   const captureSnapshot = useCallback(async () => {
     const video = cameraVideoRef.current
@@ -1280,7 +1392,24 @@ export function NadiaStage() {
     void sendMessage(input)
   }
 
-  const visibleCaption = caption || (messages.at(-1)?.role === 'assistant' ? messages.at(-1)?.content || '' : '')
+  const visibleTranscript = transcript.filter(
+    (entry) => entry.text.trim().length > 0 || Boolean(entry.chart) || Boolean(entry.thumbnailUrl),
+  )
+  const hiddenCaptionCount = Math.max(0, visibleTranscript.length - DEFAULT_VISIBLE_CAPTION_LINES)
+  const displayedTranscript = showEarlier
+    ? visibleTranscript
+    : visibleTranscript.slice(-DEFAULT_VISIBLE_CAPTION_LINES)
+  const hasDisplayedChart = displayedTranscript.some((entry) => Boolean(entry.chart))
+  const lastTranscriptEntry = visibleTranscript.at(-1)
+  const standaloneVisual = !captionsOn
+    ? [...visibleTranscript.slice(-2)].reverse().find((entry) => Boolean(entry.chart) || Boolean(entry.thumbnailUrl)) ?? null
+    : null
+
+  useEffect(() => {
+    if (showEarlier || !captionsOn || !captionsReady) return
+    const box = captionBoxRef.current
+    if (box) box.scrollTop = box.scrollHeight
+  }, [captionsOn, captionsReady, lastTranscriptEntry?.chart, lastTranscriptEntry?.id, lastTranscriptEntry?.text, lastTranscriptEntry?.thumbnailUrl, showEarlier, visibleTranscript.length])
 
   return (
     <main className="nadia-stage">
@@ -1327,7 +1456,7 @@ export function NadiaStage() {
           ) : (
             <button className="account-button" type="button" onClick={() => void signIn('google')}>Sign in</button>
           )}
-          <button className={`cc-button ${captionsOn ? 'cc-active' : ''}`} type="button" onClick={() => setCaptionsOn((value) => !value)} aria-pressed={captionsOn} aria-label={captionsOn ? 'Turn captions off' : 'Turn captions on'}>
+          <button className={`cc-button ${captionsOn ? 'cc-active' : ''}`} type="button" onClick={toggleCaptions} aria-pressed={captionsOn} aria-label={captionsOn ? 'Turn captions off' : 'Turn captions on'}>
             <Captions aria-hidden="true" />
             <span>CC</span>
           </button>
@@ -1386,7 +1515,53 @@ export function NadiaStage() {
           </div>
         )}
         <div className="conversation-controls">
-          {captionsOn && visibleCaption && <div className="caption-box" aria-live="polite" aria-atomic="true"><CaptionText text={visibleCaption} /></div>}
+          {captionsReady && captionsOn && visibleTranscript.length > 0 && (
+            <div
+              ref={captionBoxRef}
+              className={`caption-box${showEarlier ? ' caption-box-expanded' : ''}${hasDisplayedChart ? ' caption-box-has-chart' : ''}`}
+              aria-live="polite"
+              aria-relevant="additions text"
+            >
+              {hiddenCaptionCount > 0 && (
+                <button
+                  type="button"
+                  className="caption-earlier-toggle"
+                  aria-expanded={showEarlier}
+                  onClick={() => setShowEarlier((value) => !value)}
+                >
+                  {showEarlier ? 'Hide earlier' : `Show earlier (${hiddenCaptionCount})`}
+                </button>
+              )}
+              <div className="caption-lines">
+                {displayedTranscript.map((entry) => (
+                  <div key={entry.id} className={`caption-line caption-line-${entry.speaker}`} data-speaker={entry.speaker}>
+                    <span className="caption-speaker">{entry.speaker === 'nadia' ? 'Nadia' : 'You'}</span>
+                    <div className="caption-line-body">
+                      {entry.text && (
+                        <span className="caption-line-text"><CaptionText text={entry.text} /></span>
+                      )}
+                      {entry.thumbnailUrl && (
+                        <div className="caption-thumb-wrap">
+                          <img className="caption-thumb" src={entry.thumbnailUrl} alt="Photo shown to Nadia" />
+                        </div>
+                      )}
+                      {entry.chart && <NadiaChart spec={entry.chart} />}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {captionsReady && !captionsOn && standaloneVisual && (
+            <div className="stage-visual-card" role="region" aria-label={standaloneVisual.chart ? standaloneVisual.chart.title : 'Photo shown to Nadia'}>
+              {standaloneVisual.thumbnailUrl && (
+                <div className="caption-thumb-wrap">
+                  <img className="caption-thumb" src={standaloneVisual.thumbnailUrl} alt="Photo shown to Nadia" />
+                </div>
+              )}
+              {standaloneVisual.chart && <NadiaChart spec={standaloneVisual.chart} />}
+            </div>
+          )}
           {snippet && (
             <div className="code-snippet" role="group" aria-label="Code from Nadia">
               <pre className="code-snippet-body"><code>{snippet}</code></pre>

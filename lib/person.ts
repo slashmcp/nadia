@@ -60,6 +60,8 @@ export interface PersonProfile {
   charterAdditions: string
   /** What this person wants to achieve — asked early in the onboarding interview; her setup suggestions are ordered by it. */
   goals: string
+  /** Whether live captions are shown on stage (default true). Saved per signed-in person when toggled. */
+  captionsOn: boolean
 }
 
 export const DEFAULT_PROFILE: PersonProfile = {
@@ -76,6 +78,7 @@ export const DEFAULT_PROFILE: PersonProfile = {
   mcpServers: [],
   charterAdditions: '',
   goals: '',
+  captionsOn: true,
 }
 
 /** Stable storage key for a person, derived from their sign-in email. */

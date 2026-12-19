@@ -141,6 +141,7 @@ function mergeProfile(value: unknown): PersonProfile {
     mcpServers: parseMcpServers(stored.mcpServers),
     charterAdditions: typeof stored.charterAdditions === 'string' ? stored.charterAdditions : '',
     goals: typeof stored.goals === 'string' ? stored.goals : '',
+    captionsOn: typeof stored.captionsOn === 'boolean' ? stored.captionsOn : DEFAULT_PROFILE.captionsOn,
   }
 }
 

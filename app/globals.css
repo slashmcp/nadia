@@ -169,8 +169,8 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
 .cc-button.cc-active { border-color: rgb(72 213 162 / 68%); color: var(--primary); }
 .stage-content { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: flex-end; padding: 1rem max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left)); pointer-events: none; }
 .caption-box {
-  width: 100%;
-  max-height: 8.25rem;
+  width: min(100%, 42rem);
+  max-height: min(44svh, 22rem);
   overflow-y: auto;
   padding: 0.7rem 0.95rem;
   border: 1px solid rgb(255 255 255 / 18%);
@@ -179,7 +179,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
   box-shadow: 0 10px 30px rgb(0 0 0 / 30%), inset 0 1px 0 rgb(255 255 255 / 16%), inset 0 -1px 0 rgb(255 255 255 / 6%);
   color: var(--foreground);
   font-size: 0.92rem;
-  line-height: 1.55;
+  line-height: 1.5;
   text-align: left;
   text-wrap: pretty;
   backdrop-filter: blur(22px) saturate(1.35);
@@ -187,7 +187,71 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
   pointer-events: auto;
   scrollbar-width: thin;
 }
+.caption-box-has-chart,
+.caption-box-expanded { max-height: min(58svh, 32rem); }
 .caption-box a { color: var(--primary); text-decoration: underline; text-underline-offset: 3px; }
+.caption-earlier-toggle {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2rem;
+  margin-bottom: 0.55rem;
+  padding: 0.25rem 0.75rem;
+  border: 1px solid rgb(255 255 255 / 22%);
+  border-radius: 999px;
+  background: rgb(13 16 17 / 62%);
+  color: var(--primary);
+  font-size: 0.78rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease;
+}
+.caption-earlier-toggle:hover { border-color: rgb(72 213 162 / 65%); background: rgb(13 16 17 / 84%); }
+.caption-lines { display: flex; flex-direction: column; gap: 0.55rem; }
+.caption-line { display: grid; grid-template-columns: 3.3rem minmax(0, 1fr); align-items: baseline; gap: 0.5rem; }
+.caption-speaker { font-size: 0.74rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; line-height: 1.45; }
+.caption-line-nadia .caption-speaker { color: var(--primary); }
+.caption-line-you .caption-speaker { color: rgb(245 247 246 / 74%); }
+.caption-line-body { display: flex; flex-direction: column; gap: 0.5rem; min-width: 0; }
+.caption-line-text { word-break: break-word; }
+.caption-line-you .caption-line-text { color: rgb(245 247 246 / 90%); }
+.caption-thumb-wrap { display: inline-flex; align-self: flex-start; }
+.caption-thumb { display: block; max-width: 9rem; max-height: 7.5rem; border: 1px solid rgb(255 255 255 / 22%); border-radius: 0.65rem; object-fit: cover; background: rgb(5 8 10 / 70%); }
+.stage-visual-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  width: min(100%, 42rem);
+  max-height: min(56svh, 28rem);
+  overflow-y: auto;
+  padding: 0.7rem 0.9rem;
+  border: 1px solid rgb(255 255 255 / 18%);
+  border-radius: 1rem;
+  background: linear-gradient(155deg, rgb(38 32 28 / 48%) 0%, rgb(12 14 15 / 62%) 100%);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 32%);
+  backdrop-filter: blur(22px) saturate(1.35);
+  -webkit-backdrop-filter: blur(22px) saturate(1.35);
+  pointer-events: auto;
+}
+.nadia-chart {
+  margin: 0.15rem 0 0;
+  padding: 0.8rem 0.9rem;
+  border: 1px solid rgb(255 255 255 / 14%);
+  border-radius: 0.85rem;
+  background: rgb(8 11 12 / 78%);
+}
+.nadia-chart-header { display: flex; align-items: baseline; justify-content: space-between; gap: 0.65rem; flex-wrap: wrap; margin-bottom: 0.7rem; }
+.nadia-chart-title { color: var(--foreground); font-size: 0.96rem; font-weight: 700; line-height: 1.3; }
+.nadia-chart-unit { color: var(--primary); font-size: 0.76rem; font-weight: 700; letter-spacing: 0.03em; }
+.nadia-chart-bars { display: flex; flex-direction: column; gap: 0.68rem; }
+.nadia-chart-bar-row { display: flex; flex-direction: column; gap: 0.28rem; }
+.nadia-chart-bar-meta { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; }
+.nadia-chart-bar-label { color: var(--foreground); font-size: 0.9rem; font-weight: 600; line-height: 1.3; }
+.nadia-chart-bar-value { color: var(--primary); font-size: 0.92rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.nadia-chart-bar-track { width: 100%; height: 0.72rem; overflow: hidden; border-radius: 999px; background: rgb(255 255 255 / 12%); }
+.nadia-chart-bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #2fb989 0%, var(--primary) 100%); }
+.nadia-chart-line-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
+.nadia-chart-line-svg { display: block; width: 100%; height: auto; overflow: visible; }
+.nadia-chart-source { margin: 0.55rem 0 0; color: rgb(245 247 246 / 62%); font-size: 0.75rem; line-height: 1.35; }
 .error-note { align-self: center; max-width: min(100%, 34rem); margin: 0 0 0.7rem; padding: 0.55rem 0.8rem; border-radius: 0.8rem; background: var(--stage-veil); color: var(--foreground); font-size: 0.82rem; text-align: center; pointer-events: auto; }
 .memory-proposal { align-self: center; max-width: min(100%, 34rem); margin: 0 0 0.7rem; padding: 0.7rem 0.9rem; border: 1px solid rgb(255 255 255 / 16%); border-radius: 0.9rem; background: var(--stage-veil); color: var(--foreground); backdrop-filter: blur(16px); pointer-events: auto; }
 .memory-proposal-text { margin: 0; font-size: 0.84rem; line-height: 1.5; text-align: center; }
@@ -266,7 +330,10 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--primary); o
   .stage-photo, .stage-video { object-position: center 26%; }
   .suggestions { justify-content: center; }
   .suggestion-chip { min-height: 2.25rem; padding: 0.48rem 0.58rem; font-size: 0.69rem; }
-  .caption-box { max-height: 6.5rem; }
+  .caption-box { max-height: min(44svh, 19rem); }
+  .caption-box-has-chart,
+  .caption-box-expanded { max-height: min(56svh, 26rem); }
+  .caption-line { grid-template-columns: 3.1rem minmax(0, 1fr); gap: 0.4rem; }
   .conversation-controls { gap: 0.7rem; }
 }
 /* Settings slide-over (signed-in per-person panel) */
