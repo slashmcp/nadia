@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ArrowUp, Camera, Captions, Check, Copy, Mic, MicOff, Volume2, X } from 'lucide-react'
+import { Camera, Captions, Check, Copy, Mic, MicOff, Volume2, X } from 'lucide-react'
 import jsQR from 'jsqr'
 import { LogLevel, SimliClient } from 'simli-client'
 import { signIn, signOut, useSession } from 'next-auth/react'
@@ -321,7 +321,6 @@ export function NadiaStage() {
   const [proofRunning, setProofRunning] = useState(false)
   const [isSpeaking, setIsSpeaking] = useState(false)
   const [bars, setBars] = useState<number[]>(Array(9).fill(0.18))
-  const [input, setInput] = useState('')
   const [messages, setMessages] = useState<Message[]>([])
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -885,7 +884,6 @@ export function NadiaStage() {
     stopSpeech()
     const gen = speechGenRef.current
     setError('')
-    setInput('')
     setMemoryProposal(null)
     setSettingProposal(null)
     setReplyChoices([])
@@ -1297,9 +1295,8 @@ export function NadiaStage() {
   // verbatim). The image itself is never stored — only that text
   // rides into the conversation.
   const processSnapshotCanvas = useCallback(async (captureCanvas: HTMLCanvasElement) => {
-    const question = input.trim()
     const thumbnailUrl = makeSnapshotThumbnail(captureCanvas)
-    appendTranscript({ speaker: 'you', text: question || 'Showed a photo', thumbnailUrl })
+    appendTranscript({ speaker: 'you', text: 'Showed a photo', thumbnailUrl })
     setSeeing(true)
     setError('')
     try {
@@ -1331,14 +1328,13 @@ export function NadiaStage() {
           ? '\nPlease open that link with your browser and tell me what it actually leads to. Start your reply by quoting the link exactly as I gave it.'
           : '\nPlease read those contents back to me exactly, word for word, and tell me what kind of code it is.'
       }
-      if (question) composed += `\nMy question about it: ${question}`
       await sendMessage(composed.slice(0, 2000), { skipTranscriptUserAppend: true })
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'I couldn’t look at that photo just now — please try again.')
     } finally {
       setSeeing(false)
     }
-  }, [appendTranscript, input, sendMessage])
+  }, [appendTranscript, sendMessage])
 
   const captureSnapshot = useCallback(async () => {
     const video = cameraVideoRef.current
@@ -1387,11 +1383,6 @@ export function NadiaStage() {
     }
   }, [seeing, isThinking, processSnapshotCanvas])
 
-  const submitText = (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    void sendMessage(input)
-  }
-
   const visibleTranscript = transcript.filter(
     (entry) => entry.text.trim().length > 0 || Boolean(entry.chart) || Boolean(entry.thumbnailUrl),
   )
@@ -1404,6 +1395,16 @@ export function NadiaStage() {
   const standaloneVisual = !captionsOn
     ? [...visibleTranscript.slice(-2)].reverse().find((entry) => Boolean(entry.chart) || Boolean(entry.thumbnailUrl)) ?? null
     : null
+  const hasSuggestions = replyChoices.length > 0 || derivedLinks.length > 0 || showStaticSuggestions
+  const hasDockExtras =
+    status === 'Offline' ||
+    Boolean(notice) ||
+    Boolean(error) ||
+    Boolean(memoryProposal) ||
+    Boolean(settingProposal) ||
+    Boolean(snippet) ||
+    photoFallback ||
+    hasSuggestions
 
   useEffect(() => {
     if (showEarlier || !captionsOn || !captionsReady) return
@@ -1425,10 +1426,7 @@ export function NadiaStage() {
           </div>
         </div>
       )}
-      <div className="stage-photo" aria-hidden="true" />
-      <video ref={videoRef} className={`stage-video ${faceOnline ? 'is-visible' : ''}`} autoPlay playsInline muted aria-hidden="true" tabIndex={-1} />
       <audio ref={simliAudioRef} autoPlay playsInline className="sr-only" />
-      {status === 'Offline' && <div className="offline-notice" role="status">{faceNotice || 'Face unavailable — chat and voice are ready.'}</div>}
       <header className="stage-header">
         <div className="identity-pill">
           <span className="brand-mark" aria-hidden="true">Л</span>
@@ -1456,65 +1454,101 @@ export function NadiaStage() {
           ) : (
             <button className="account-button" type="button" onClick={() => void signIn('google')}>Sign in</button>
           )}
-          <button className={`cc-button ${captionsOn ? 'cc-active' : ''}`} type="button" onClick={toggleCaptions} aria-pressed={captionsOn} aria-label={captionsOn ? 'Turn captions off' : 'Turn captions on'}>
-            <Captions aria-hidden="true" />
-            <span>CC</span>
-          </button>
         </div>
       </header>
 
-      <section className="stage-content" aria-label="Conversation with Nadia">
-        {notice && <div className="error-note" role="status">{notice}</div>}
-        {error && <div className="error-note" role="status">{error}</div>}
-        {memoryProposal && (
-          <div className="memory-proposal" role="group" aria-label="Something Nadia would like to remember">
-            {memoryProposal.state === 'saved' ? (
-              <p className="memory-proposal-text">Remembered.</p>
-            ) : (
-              <>
-                <p className="memory-proposal-text">Nadia would like to remember: <span>&ldquo;{memoryProposal.text}&rdquo;</span></p>
-                {memoryProposal.state === 'error' && <p className="memory-proposal-error">That didn&rsquo;t save — try again.</p>}
-                <div className="memory-proposal-actions">
-                  <button type="button" onClick={() => void decideMemory(true)} disabled={memoryProposal.state === 'saving'}>
-                    {memoryProposal.state === 'saving' ? 'Saving…' : 'Remember it'}
-                  </button>
-                  <button type="button" onClick={() => void decideMemory(false)} disabled={memoryProposal.state === 'saving'}>Not now</button>
-                </div>
-              </>
+      <div className="stage-viewport">
+        <div className="stage-photo" aria-hidden="true" />
+        <video ref={videoRef} className={`stage-video ${faceOnline ? 'is-visible' : ''}`} autoPlay playsInline muted aria-hidden="true" tabIndex={-1} />
+      </div>
+
+      <section className="stage-dock" aria-label="Conversation with Nadia">
+        {hasDockExtras && (
+          <div className="dock-extras">
+            {status === 'Offline' && <div className="offline-notice" role="status">{faceNotice || 'Face unavailable — chat and voice are ready.'}</div>}
+            {notice && <div className="error-note" role="status">{notice}</div>}
+            {error && <div className="error-note" role="status">{error}</div>}
+            {memoryProposal && (
+              <div className="memory-proposal" role="group" aria-label="Something Nadia would like to remember">
+                {memoryProposal.state === 'saved' ? (
+                  <p className="memory-proposal-text">Remembered.</p>
+                ) : (
+                  <>
+                    <p className="memory-proposal-text">Nadia would like to remember: <span>&ldquo;{memoryProposal.text}&rdquo;</span></p>
+                    {memoryProposal.state === 'error' && <p className="memory-proposal-error">That didn&rsquo;t save — try again.</p>}
+                    <div className="memory-proposal-actions">
+                      <button type="button" onClick={() => void decideMemory(true)} disabled={memoryProposal.state === 'saving'}>
+                        {memoryProposal.state === 'saving' ? 'Saving…' : 'Remember it'}
+                      </button>
+                      <button type="button" onClick={() => void decideMemory(false)} disabled={memoryProposal.state === 'saving'}>Not now</button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+            {settingProposal && (
+              <div className="memory-proposal" role="group" aria-label="A setting Nadia suggests">
+                {settingProposal.state === 'saved' ? (
+                  <p className="memory-proposal-text">Saved.</p>
+                ) : settingProposal.setting.kind === 'key' ? (
+                  <>
+                    <p className="memory-proposal-text">{settingProposal.setting.label} goes in Settings — keys never travel through chat.</p>
+                    <div className="memory-proposal-actions">
+                      <button type="button" onClick={() => void decideSetting(true)}>Open Settings</button>
+                      <button type="button" onClick={() => void decideSetting(false)}>Later</button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p className="memory-proposal-text">
+                      Apply this setting? <span>{settingProposal.setting.label}</span>
+                      {(settingProposal.setting.kind === 'charter' || settingProposal.setting.kind === 'goals') && settingProposal.setting.text ? <>: <span>&ldquo;{settingProposal.setting.text}&rdquo;</span></> : null}
+                      {settingProposal.setting.kind === 'mcpServer' && settingProposal.setting.url ? <> — <span>{settingProposal.setting.url}</span></> : null}
+                    </p>
+                    {settingProposal.state === 'error' && <p className="memory-proposal-error">{settingProposal.errorText ?? 'That didn’t save — try again.'}</p>}
+                    <div className="memory-proposal-actions">
+                      <button type="button" onClick={() => void decideSetting(true)} disabled={settingProposal.state === 'saving'}>
+                        {settingProposal.state === 'saving' ? 'Saving…' : 'Apply'}
+                      </button>
+                      <button type="button" onClick={() => void decideSetting(false)} disabled={settingProposal.state === 'saving'}>Skip</button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+            {snippet && (
+              <div className="code-snippet" role="group" aria-label="Code from Nadia">
+                <pre className="code-snippet-body"><code>{snippet}</code></pre>
+                <button type="button" className="code-snippet-copy" onClick={() => void copyAction(snippet)}>
+                  {copiedAction === snippet ? <><Check aria-hidden="true" /> Copied</> : <><Copy aria-hidden="true" /> Copy</>}
+                </button>
+              </div>
+            )}
+            {photoFallback && (
+              <div className="photo-fallback" role="group" aria-label="Show Nadia a photo without opening the camera">
+                <button type="button" className="photo-fallback-button" disabled={isThinking || seeing} onClick={() => photoInputRef.current?.click()}>
+                  <Camera aria-hidden="true" /> Take or pick a photo
+                </button>
+                <button type="button" className="photo-fallback-dismiss" onClick={() => setPhotoFallback(false)}>Not now</button>
+              </div>
+            )}
+            {hasSuggestions && (
+              <div className="suggestions" aria-label="Suggested questions">
+                {replyChoices.map((choice) => choice.action === 'signin'
+                  ? <button key={choice.label} type="button" className="suggestion-chip" onClick={() => void signIn('google')}>{choice.label}</button>
+                  : choice.action === 'mcp-proof' || choice.action === 'x402-proof'
+                    ? <button key={choice.label} type="button" className="suggestion-chip" disabled={isThinking || proofRunning} onClick={() => void runProof(choice.action === 'mcp-proof' ? 'mcp' : 'x402')}>{choice.label}</button>
+                    : choice.url
+                      ? <a key={choice.label} className="suggestion-chip suggestion-chip-link" href={choice.url} target="_blank" rel="noreferrer">{choice.label}</a>
+                      : <button key={choice.label} type="button" className="suggestion-chip" disabled={isThinking || proofRunning} onClick={() => void sendMessage(choice.message ?? choice.label)}>{choice.label}</button>)}
+                {derivedLinks.map((link) => <a key={link.url} className="suggestion-chip suggestion-chip-link" href={link.url} target="_blank" rel="noreferrer">{link.label}</a>)}
+                {showStaticSuggestions && orderedSuggestions.map((suggestion) => <button key={suggestion.label} type="button" className="suggestion-chip" disabled={isThinking || proofRunning} onClick={() => suggestion.action ? void runProof(suggestion.action === 'mcp-proof' ? 'mcp' : 'x402') : void sendMessage(suggestion.message)}>{suggestion.label}</button>)}
+              </div>
             )}
           </div>
         )}
-        {settingProposal && (
-          <div className="memory-proposal" role="group" aria-label="A setting Nadia suggests">
-            {settingProposal.state === 'saved' ? (
-              <p className="memory-proposal-text">Saved.</p>
-            ) : settingProposal.setting.kind === 'key' ? (
-              <>
-                <p className="memory-proposal-text">{settingProposal.setting.label} goes in Settings — keys never travel through chat.</p>
-                <div className="memory-proposal-actions">
-                  <button type="button" onClick={() => void decideSetting(true)}>Open Settings</button>
-                  <button type="button" onClick={() => void decideSetting(false)}>Later</button>
-                </div>
-              </>
-            ) : (
-              <>
-                <p className="memory-proposal-text">
-                  Apply this setting? <span>{settingProposal.setting.label}</span>
-                  {(settingProposal.setting.kind === 'charter' || settingProposal.setting.kind === 'goals') && settingProposal.setting.text ? <>: <span>&ldquo;{settingProposal.setting.text}&rdquo;</span></> : null}
-                  {settingProposal.setting.kind === 'mcpServer' && settingProposal.setting.url ? <> — <span>{settingProposal.setting.url}</span></> : null}
-                </p>
-                {settingProposal.state === 'error' && <p className="memory-proposal-error">{settingProposal.errorText ?? 'That didn’t save — try again.'}</p>}
-                <div className="memory-proposal-actions">
-                  <button type="button" onClick={() => void decideSetting(true)} disabled={settingProposal.state === 'saving'}>
-                    {settingProposal.state === 'saving' ? 'Saving…' : 'Apply'}
-                  </button>
-                  <button type="button" onClick={() => void decideSetting(false)} disabled={settingProposal.state === 'saving'}>Skip</button>
-                </div>
-              </>
-            )}
-          </div>
-        )}
-        <div className="conversation-controls">
+        <input ref={photoInputRef} type="file" accept="image/*" capture="environment" className="sr-only" tabIndex={-1} aria-hidden="true" onChange={(event) => void onPhotoFilePicked(event)} />
+        <div className={`stage-bottom-bar${showEarlier ? ' stage-bottom-bar-expanded' : ''}${hasDisplayedChart ? ' stage-bottom-bar-has-chart' : ''}`}>
           {captionsReady && captionsOn && visibleTranscript.length > 0 && (
             <div
               ref={captionBoxRef}
@@ -1562,62 +1596,32 @@ export function NadiaStage() {
               {standaloneVisual.chart && <NadiaChart spec={standaloneVisual.chart} />}
             </div>
           )}
-          {snippet && (
-            <div className="code-snippet" role="group" aria-label="Code from Nadia">
-              <pre className="code-snippet-body"><code>{snippet}</code></pre>
-              <button type="button" className="code-snippet-copy" onClick={() => void copyAction(snippet)}>
-                {copiedAction === snippet ? <><Check aria-hidden="true" /> Copied</> : <><Copy aria-hidden="true" /> Copy</>}
-              </button>
-            </div>
-          )}
-          {(replyChoices.length > 0 || derivedLinks.length > 0 || showStaticSuggestions) && (
-            <div className="suggestions" aria-label="Suggested questions">
-              {replyChoices.map((choice) => choice.action === 'signin'
-                ? <button key={choice.label} type="button" className="suggestion-chip" onClick={() => void signIn('google')}>{choice.label}</button>
-                : choice.action === 'mcp-proof' || choice.action === 'x402-proof'
-                  ? <button key={choice.label} type="button" className="suggestion-chip" disabled={isThinking || proofRunning} onClick={() => void runProof(choice.action === 'mcp-proof' ? 'mcp' : 'x402')}>{choice.label}</button>
-                  : choice.url
-                    ? <a key={choice.label} className="suggestion-chip suggestion-chip-link" href={choice.url} target="_blank" rel="noreferrer">{choice.label}</a>
-                    : <button key={choice.label} type="button" className="suggestion-chip" disabled={isThinking || proofRunning} onClick={() => void sendMessage(choice.message ?? choice.label)}>{choice.label}</button>)}
-              {derivedLinks.map((link) => <a key={link.url} className="suggestion-chip suggestion-chip-link" href={link.url} target="_blank" rel="noreferrer">{link.label}</a>)}
-              {showStaticSuggestions && orderedSuggestions.map((suggestion) => <button key={suggestion.label} type="button" className="suggestion-chip" disabled={isThinking || proofRunning} onClick={() => suggestion.action ? void runProof(suggestion.action === 'mcp-proof' ? 'mcp' : 'x402') : void sendMessage(suggestion.message)}>{suggestion.label}</button>)}
-            </div>
-          )}
-          {photoFallback && (
-            <div className="photo-fallback" role="group" aria-label="Show Nadia a photo without opening the camera">
-              <button type="button" className="photo-fallback-button" disabled={isThinking || seeing} onClick={() => photoInputRef.current?.click()}>
-                <Camera aria-hidden="true" /> Take or pick a photo
-              </button>
-              <button type="button" className="photo-fallback-dismiss" onClick={() => setPhotoFallback(false)}>Not now</button>
-            </div>
-          )}
-          <input ref={photoInputRef} type="file" accept="image/*" capture="environment" className="sr-only" tabIndex={-1} aria-hidden="true" onChange={(event) => void onPhotoFilePicked(event)} />
-          <div className="voice-controls">
-            <div className="voice-side voice-side-left">
+          <div className="bottom-controls-row">
+            <div className="bottom-controls-left">
               <div className="voice-bars" role="img" aria-label="Microphone level — lights up only while your microphone hears you">
                 {bars.map((level, index) => <span key={index} style={{ '--bar-level': level, '--bar-index': index } as React.CSSProperties} />)}
               </div>
+              <span className="voice-hint" aria-live="polite">{seeing ? 'Looking…' : isListening ? 'Listening' : isThinking ? 'Thinking' : isSpeaking ? 'Speaking' : 'Hold to talk'}</span>
             </div>
-            <button
-              type="button"
-              className={`mic-button ${isListening ? 'mic-listening' : ''}`}
-              aria-label={isListening ? 'Release to send your voice message' : 'Press and hold to talk'}
-              aria-pressed={isListening}
-              disabled={isThinking}
-              onPointerDown={(event) => {
-                event.preventDefault()
-                if (event.button === 0) void startRecording()
-              }}
-              onPointerUp={stopRecording}
-              onPointerLeave={stopRecording}
-              onPointerCancel={stopRecording}
-              onKeyDown={(event) => { if ((event.key === ' ' || event.key === 'Enter') && !event.repeat) { event.preventDefault(); void startRecording() } }}
-              onKeyUp={(event) => { if (event.key === ' ' || event.key === 'Enter') { event.preventDefault(); stopRecording() } }}
-            >
-              {isListening ? <MicOff aria-hidden="true" /> : <Mic aria-hidden="true" />}
-            </button>
-            <div className="voice-side voice-side-right">
-              <span className="speaking-slot" aria-hidden="true">{isSpeaking && <Volume2 className="speaking-icon" />}</span>
+            <div className="bottom-controls-primary">
+              <button
+                type="button"
+                className={`mic-button ${isListening ? 'mic-listening' : ''}`}
+                aria-label={isListening ? 'Release to send your voice message' : 'Press and hold to talk'}
+                aria-pressed={isListening}
+                disabled={isThinking}
+                onPointerDown={(event) => {
+                  event.preventDefault()
+                  if (event.button === 0) void startRecording()
+                }}
+                onPointerUp={stopRecording}
+                onPointerLeave={stopRecording}
+                onPointerCancel={stopRecording}
+                onKeyDown={(event) => { if ((event.key === ' ' || event.key === 'Enter') && !event.repeat) { event.preventDefault(); void startRecording() } }}
+                onKeyUp={(event) => { if (event.key === ' ' || event.key === 'Enter') { event.preventDefault(); stopRecording() } }}
+              >
+                {isListening ? <MicOff aria-hidden="true" /> : <Mic aria-hidden="true" />}
+              </button>
               <button
                 type="button"
                 className="camera-button"
@@ -1629,13 +1633,14 @@ export function NadiaStage() {
                 <Camera aria-hidden="true" />
               </button>
             </div>
-            <span className="voice-hint" aria-live="polite">{seeing ? 'Looking…' : isListening ? 'Listening' : isThinking ? 'Thinking' : isSpeaking ? 'Speaking' : 'Hold to talk'}</span>
+            <div className="bottom-controls-right">
+              <span className="speaking-slot" aria-hidden="true">{isSpeaking && <Volume2 className="speaking-icon" />}</span>
+              <button className={`cc-button ${captionsOn ? 'cc-active' : ''}`} type="button" onClick={toggleCaptions} aria-pressed={captionsOn} aria-label={captionsOn ? 'Turn captions off' : 'Turn captions on'}>
+                <Captions aria-hidden="true" />
+                <span>CC</span>
+              </button>
+            </div>
           </div>
-          <form className="text-composer" onSubmit={submitText}>
-            <label className="sr-only" htmlFor="nadia-question">Ask Nadia anything</label>
-            <input id="nadia-question" value={input} onChange={(event) => setInput(event.target.value)} placeholder="Ask Nadia anything..." maxLength={2000} disabled={isThinking} />
-            <button type="submit" disabled={!input.trim() || isThinking} aria-label="Send message"><ArrowUp aria-hidden="true" /></button>
-          </form>
         </div>
       </section>
       {cameraOpen && (
