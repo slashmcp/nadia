@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Camera, Captions, Check, Copy, Mic, MicOff, Volume2, X } from 'lucide-react'
+import { ArrowUp, Camera, Captions, Check, Copy, Mic, MicOff, Volume2, X } from 'lucide-react'
 import jsQR from 'jsqr'
 import { LogLevel, SimliClient } from 'simli-client'
 import { signIn, signOut, useSession } from 'next-auth/react'
@@ -323,6 +323,7 @@ export function NadiaStage() {
   const [isSpeaking, setIsSpeaking] = useState(false)
   const [bars, setBars] = useState<number[]>(Array(9).fill(0.18))
   const [messages, setMessages] = useState<Message[]>([])
+  const [draft, setDraft] = useState('')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [memoryProposal, setMemoryProposal] = useState<MemoryProposalState | null>(null)
@@ -1049,7 +1050,7 @@ export function NadiaStage() {
         sawDone = true
         applyDone({ reply: data.reply, chart: data.chart, memoryProposal: data.memoryProposal, settingProposal: data.settingProposal, choices: data.choices, tier: data.tier })
         speakText(data.reply)
-        if (!speechRunningRef.current && !speechQueueRef.current.length) setIsThinking(false)
+        setIsThinking(false)
         return
       }
 
@@ -1074,7 +1075,7 @@ export function NadiaStage() {
           applyDone({ reply: event.reply, chart: event.chart, memoryProposal: event.memoryProposal, settingProposal: event.settingProposal, choices: event.choices, tier: event.tier })
           drainSpeech(true)
           if (!spokeAny) enqueueSentence(gen, 'Here you go — it is in the box below.')
-          if (!speechRunningRef.current && !speechQueueRef.current.length) setIsThinking(false)
+          setIsThinking(false)
         }
       }
       for (;;) {
@@ -1155,7 +1156,7 @@ export function NadiaStage() {
           })
           drainSpeech(true)
           if (!spokeAny) enqueueSentence(gen, 'Here you go — it is in the box below.')
-          if (!speechRunningRef.current && !speechQueueRef.current.length) setIsThinking(false)
+          setIsThinking(false)
           return
         } catch (browserErr) {
           console.warn(
@@ -1174,6 +1175,14 @@ export function NadiaStage() {
       setError(reason instanceof Error ? reason.message : 'I couldn’t send that just now.')
     }
   }, [appendTranscript, enqueueSentence, fetchChatContext, isThinking, messages, nextEntryId, removeTranscript, speakText, stopSpeech, upsertTranscript])
+
+  const handleTypedSubmit = useCallback((event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const text = draft.trim()
+    if (!text || isThinking || proofRunningRef.current) return
+    setDraft('')
+    void sendMessage(text)
+  }, [draft, isThinking, sendMessage])
 
   // Memory writes only on the person's approval (charter). A decline
   // simply dismisses the proposal — nothing is written, no receipt.
@@ -1532,18 +1541,6 @@ export function NadiaStage() {
 
   return (
     <main className="nadia-stage">
-      {loaderMounted && (
-        <div className={`stage-loader ${loaderLeaving ? 'is-leaving' : ''}`} role="status" aria-label="Nadia is connecting">
-          <div className="loader-identity">
-            <span className="brand-mark loader-mark" aria-hidden="true">Л</span>
-            <span className="loader-name">Nadia</span>
-          </div>
-          <div className="loader-status" aria-hidden="true">
-            <span className="loader-dot" />
-            <span>Connecting</span>
-          </div>
-        </div>
-      )}
       <audio ref={simliAudioRef} autoPlay playsInline className="sr-only" />
       <header className="stage-header">
         <div className="identity-pill">
@@ -1570,7 +1567,10 @@ export function NadiaStage() {
               )}
             </div>
           ) : (
-            <button className="account-button" type="button" onClick={() => void signIn('google')}>Sign in</button>
+            <>
+              <button className="account-button" type="button" onClick={() => setSettingsOpen(true)}>Settings</button>
+              <button className="account-button" type="button" onClick={() => void signIn('google')}>Sign in</button>
+            </>
           )}
         </div>
       </header>
@@ -1578,6 +1578,18 @@ export function NadiaStage() {
       <div className="stage-viewport">
         <div className="stage-photo" aria-hidden="true" />
         <video ref={videoRef} className={`stage-video ${faceOnline ? 'is-visible' : ''}`} autoPlay playsInline muted aria-hidden="true" tabIndex={-1} />
+        {loaderMounted && (
+          <div className={`stage-loader ${loaderLeaving ? 'is-leaving' : ''}`} role="status" aria-label="Nadia is connecting">
+            <div className="loader-identity">
+              <span className="brand-mark loader-mark" aria-hidden="true">Л</span>
+              <span className="loader-name">Nadia</span>
+            </div>
+            <div className="loader-status" aria-hidden="true">
+              <span className="loader-dot" />
+              <span>Connecting</span>
+            </div>
+          </div>
+        )}
       </div>
 
       <section className="stage-dock" aria-label="Conversation with Nadia">
@@ -1714,6 +1726,28 @@ export function NadiaStage() {
               {standaloneVisual.chart && <NadiaChart spec={standaloneVisual.chart} />}
             </div>
           )}
+          <form className="chat-input-row" onSubmit={handleTypedSubmit}>
+            <input
+              type="text"
+              className="chat-input"
+              data-agent-check="input"
+              aria-label="Message Nadia"
+              placeholder="Type a message…"
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              disabled={isThinking || proofRunning}
+              maxLength={2000}
+            />
+            <button
+              type="submit"
+              className="chat-send-button"
+              data-agent-check="send"
+              aria-label="Send message"
+              disabled={!draft.trim() || isThinking || proofRunning}
+            >
+              <ArrowUp aria-hidden="true" />
+            </button>
+          </form>
           <div className="bottom-controls-row">
             <div className="bottom-controls-left">
               <div className="voice-bars" role="img" aria-label="Microphone level — lights up only while your microphone hears you">
@@ -1776,7 +1810,12 @@ export function NadiaStage() {
           </div>
         </div>
       )}
-      {session?.user && <SettingsPanel open={settingsOpen} onClose={() => setSettingsOpen(false)} />}
+      <SettingsPanel
+        open={settingsOpen}
+        signedIn={Boolean(session?.user)}
+        onSignIn={() => void signIn('google')}
+        onClose={() => setSettingsOpen(false)}
+      />
     </main>
   )
 }

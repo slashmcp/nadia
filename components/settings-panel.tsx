@@ -38,6 +38,8 @@ function pickForUrl(url: string): McpPick | undefined {
 
 interface SettingsPanelProps {
   open: boolean
+  signedIn: boolean
+  onSignIn?: () => void
   onClose: () => void
 }
 
@@ -70,7 +72,7 @@ function browserKeyLabel(apiKey: string): string {
   return suffix ? `••••${suffix} (this browser session)` : 'set (this browser session)'
 }
 
-export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
+export function SettingsPanel({ open, signedIn, onSignIn, onClose }: SettingsPanelProps) {
   const [profile, setProfile] = useState<PersonProfile | null>(null)
   const [usage, setUsage] = useState<ProfileUsage | null>(null)
   const [loadError, setLoadError] = useState('')
@@ -139,6 +141,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
     setHouseBusy(false)
     setHouseError('')
     setHouseNote('')
+    if (!signedIn) return
     // Landing back from a sign-in (the OAuth callback redirects here
     // with the outcome in the URL): say plainly what happened, then
     // scrub the parameters so a reload does not repeat the note.
@@ -179,7 +182,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
       }
     })()
     return () => { cancelled = true }
-  }, [open ])
+  }, [open, signedIn])
 
   useEffect(() => {
     if (!open) return
@@ -226,8 +229,9 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
     setBrowserLlm(saved)
     setByokKeyInput('')
     setByokNote('Checked directly with the provider — active in this browser session only.')
+    if (!signedIn) onClose()
     return true
-  }, [byokBusy, byokCustomBaseUrl, byokCustomModel, byokKeyInput, byokProvider])
+  }, [byokBusy, byokCustomBaseUrl, byokCustomModel, byokKeyInput, byokProvider, onClose, signedIn])
 
   const removeBrowserKey = useCallback(() => {
     clearBrowserLlmKey()
@@ -386,21 +390,191 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
   const activePreset = byokProvider !== 'custom' ? getLlmPreset(byokProvider) : null
   const hasBrowserKey = Boolean(browserLlm.apiKey.trim())
 
+  const browserKeySection = (
+    <>
+      <div className="env-row">
+        <span className="env-key" id="settings-brain-key">Run Nadia on</span>
+        <div className="env-value" role="radiogroup" aria-labelledby="settings-brain-key">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={browserLlm.mode !== 'mine'}
+            className={`env-chip ${browserLlm.mode !== 'mine' ? 'env-chip-on' : ''}`}
+            onClick={() => {
+              setBrowserLlmMode('house')
+              setBrowserLlm(getBrowserLlmState())
+              setByokError('')
+              setByokNote('')
+            }}
+          >
+            Free house service
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={browserLlm.mode === 'mine'}
+            className={`env-chip ${browserLlm.mode === 'mine' ? 'env-chip-on' : ''}`}
+            onClick={() => {
+              setBrowserLlmMode('mine')
+              setBrowserLlm(getBrowserLlmState())
+              setByokError('')
+              setByokNote('')
+            }}
+          >
+            My key
+          </button>
+        </div>
+        <p className="env-hint">Your key stays in your browser and goes straight to the provider. Nadia never receives or stores it.</p>
+        {signedIn && usage && (
+          <p className="env-hint">Free replies left: {usage.houseRepliesLeft} / {usage.freeTierLimit} this month. Tool turns stay on the house service, and if your key fails, chat retries once on house.</p>
+        )}
+      </div>
+
+      <div className="env-row">
+        <span className="env-key" id="settings-byok-provider">LLM_PROVIDER</span>
+        <div className="env-value" role="radiogroup" aria-labelledby="settings-byok-provider">
+          {BROWSER_LLM_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              role="radio"
+              aria-checked={byokProvider === preset.id}
+              className={`env-chip ${byokProvider === preset.id ? 'env-chip-on' : ''}`}
+              onClick={() => { setByokProvider(preset.id); setByokError(''); setByokNote('') }}
+            >
+              {preset.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            role="radio"
+            aria-checked={byokProvider === 'custom'}
+            className={`env-chip ${byokProvider === 'custom' ? 'env-chip-on' : ''}`}
+            onClick={() => { setByokProvider('custom'); setByokError(''); setByokNote('') }}
+          >
+            Custom
+          </button>
+        </div>
+        {activePreset ? (
+          <p className="env-hint">
+            Endpoint: <span className="env-mono">{activePreset.baseUrl}</span> ({activePreset.model}).{' '}
+            <a className="settings-key-link" href={activePreset.keyUrl} target="_blank" rel="noreferrer">Get a key</a>
+          </p>
+        ) : (
+          <p className="env-hint">Any OpenAI-compatible HTTPS endpoint that allows browser CORS.</p>
+        )}
+      </div>
+
+      {byokProvider === 'custom' && (
+        <>
+          <div className="env-row">
+            <label className="env-key" htmlFor="settings-byok-base-url">ROUTER_BASE_URL</label>
+            <div className="env-value">
+              <input
+                id="settings-byok-base-url"
+                className="env-input env-mono"
+                type="url"
+                autoComplete="off"
+                placeholder="https://api.example.com/v1"
+                value={byokCustomBaseUrl}
+                onChange={(event) => { setByokCustomBaseUrl(event.target.value); setByokError(''); setByokNote('') }}
+              />
+            </div>
+          </div>
+          <div className="env-row">
+            <label className="env-key" htmlFor="settings-byok-model">ROUTER_MODEL</label>
+            <div className="env-value">
+              <input
+                id="settings-byok-model"
+                className="env-input env-mono"
+                type="text"
+                autoComplete="off"
+                placeholder="model id"
+                value={byokCustomModel}
+                onChange={(event) => { setByokCustomModel(event.target.value); setByokError(''); setByokNote('') }}
+              />
+            </div>
+          </div>
+        </>
+      )}
+
+      <div className="env-row">
+        <span className="env-key">
+          <label htmlFor="settings-byok-key">BROWSER_API_KEY</label>
+          {hasBrowserKey && (
+            <button className="settings-link-button" type="button" onClick={removeBrowserKey}>Remove</button>
+          )}
+        </span>
+        <div className="env-value">
+          <span className="env-state">{browserKeyLabel(browserLlm.apiKey)}</span>
+          <input
+            id="settings-byok-key"
+            className="env-input"
+            type="password"
+            autoComplete="off"
+            data-agent-check="key"
+            placeholder={hasBrowserKey ? 'paste to replace' : 'paste key (browser only)'}
+            value={byokKeyInput}
+            onChange={(event) => { setByokKeyInput(event.target.value); setByokError(''); setByokNote('') }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                void applyBrowserKey()
+              }
+            }}
+          />
+          <button
+            className="settings-link-button"
+            type="button"
+            data-agent-check="key-save"
+            disabled={!byokKeyInput.trim() || byokBusy}
+            onClick={() => void applyBrowserKey()}
+          >
+            {byokBusy ? 'Checking…' : 'Use in this browser'}
+          </button>
+        </div>
+        {byokNote && <p className="env-hint">{byokNote}</p>}
+        {byokError && <p className="settings-note settings-note-error" role="alert">{byokError}</p>}
+        {!hasBrowserKey && browserLlm.mode === 'mine' && (
+          <p className="env-hint">No browser key entered yet — chat stays on the free house service until you add one.</p>
+        )}
+        {hasBrowserKey && (
+          <p className="env-hint">Held in memory and session storage for this tab only — cleared when you remove it, sign out, or close the tab.</p>
+        )}
+      </div>
+    </>
+  )
+
   return (
     <div className="settings-overlay">
       <button className="settings-backdrop" type="button" aria-label="Close settings" onClick={onClose} />
-      <aside className="settings-panel" role="dialog" aria-modal="true" aria-label="Your Nadia settings">
+      <aside className="settings-panel" role="dialog" aria-modal="true" aria-label={signedIn ? 'Your Nadia settings' : 'Settings'}>
         <header className="settings-panel-header">
           <div>
-            <h2 className="settings-title">Your Nadia</h2>
-            <p className="settings-subtitle">Everything here is yours alone.</p>
+            <h2 className="settings-title">{signedIn ? 'Your Nadia' : 'Settings'}</h2>
+            <p className="settings-subtitle">
+              {signedIn ? 'Everything here is yours alone.' : 'Your key stays in your browser — never sent to Nadia.'}
+            </p>
           </div>
           <button className="settings-close" type="button" onClick={onClose} aria-label="Close settings">
             <X aria-hidden="true" />
           </button>
         </header>
 
-        {loadError ? (
+        {!signedIn ? (
+          <div className="settings-body">
+            <div className="env-list">
+              {browserKeySection}
+              <div className="env-row">
+                <span className="env-key">ACCOUNT</span>
+                <p className="env-hint">Sign in with Google for your own MCP servers, memory, standing instructions, and voice &amp; face settings.</p>
+                <div className="env-value">
+                  <button className="settings-save" type="button" onClick={() => { onClose(); onSignIn?.() }}>Sign in with Google</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : loadError ? (
           <p className="settings-note settings-note-error" role="alert">{loadError}</p>
         ) : !profile ? (
           <p className="settings-note settings-loading"><Loader2 className="settings-spin" aria-hidden="true" /> Loading your settings…</p>
@@ -444,149 +618,7 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
               <p className="env-hint">Kokoro Heart is free. Matilda runs on ElevenLabs.</p>
             </div>
 
-            <div className="env-row">
-              <span className="env-key" id="settings-brain-key">Run Nadia on</span>
-              <div className="env-value" role="radiogroup" aria-labelledby="settings-brain-key">
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={browserLlm.mode !== 'mine'}
-                  className={`env-chip ${browserLlm.mode !== 'mine' ? 'env-chip-on' : ''}`}
-                  onClick={() => {
-                    setBrowserLlmMode('house')
-                    setBrowserLlm(getBrowserLlmState())
-                    setByokError('')
-                    setByokNote('')
-                  }}
-                >
-                  Free house service
-                </button>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={browserLlm.mode === 'mine'}
-                  className={`env-chip ${browserLlm.mode === 'mine' ? 'env-chip-on' : ''}`}
-                  onClick={() => {
-                    setBrowserLlmMode('mine')
-                    setBrowserLlm(getBrowserLlmState())
-                    setByokError('')
-                    setByokNote('')
-                  }}
-                >
-                  My key
-                </button>
-              </div>
-              <p className="env-hint">Your key stays in your browser and goes straight to the provider. Nadia never receives or stores it.</p>
-              {usage && (
-                <p className="env-hint">Free replies left: {usage.houseRepliesLeft} / {usage.freeTierLimit} this month. Tool turns stay on the house service, and if your key fails, chat retries once on house.</p>
-              )}
-            </div>
-
-            <div className="env-row">
-              <span className="env-key" id="settings-byok-provider">LLM_PROVIDER</span>
-              <div className="env-value" role="radiogroup" aria-labelledby="settings-byok-provider">
-                {BROWSER_LLM_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={byokProvider === preset.id}
-                    className={`env-chip ${byokProvider === preset.id ? 'env-chip-on' : ''}`}
-                    onClick={() => { setByokProvider(preset.id); setByokError(''); setByokNote('') }}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={byokProvider === 'custom'}
-                  className={`env-chip ${byokProvider === 'custom' ? 'env-chip-on' : ''}`}
-                  onClick={() => { setByokProvider('custom'); setByokError(''); setByokNote('') }}
-                >
-                  Custom
-                </button>
-              </div>
-              {activePreset ? (
-                <p className="env-hint">
-                  Endpoint: <span className="env-mono">{activePreset.baseUrl}</span> ({activePreset.model}).{' '}
-                  <a className="settings-key-link" href={activePreset.keyUrl} target="_blank" rel="noreferrer">Get a key</a>
-                </p>
-              ) : (
-                <p className="env-hint">Any OpenAI-compatible HTTPS endpoint that allows browser CORS.</p>
-              )}
-            </div>
-
-            {byokProvider === 'custom' && (
-              <>
-                <div className="env-row">
-                  <label className="env-key" htmlFor="settings-byok-base-url">ROUTER_BASE_URL</label>
-                  <div className="env-value">
-                    <input
-                      id="settings-byok-base-url"
-                      className="env-input env-mono"
-                      type="url"
-                      autoComplete="off"
-                      placeholder="https://api.example.com/v1"
-                      value={byokCustomBaseUrl}
-                      onChange={(event) => { setByokCustomBaseUrl(event.target.value); setByokError(''); setByokNote('') }}
-                    />
-                  </div>
-                </div>
-                <div className="env-row">
-                  <label className="env-key" htmlFor="settings-byok-model">ROUTER_MODEL</label>
-                  <div className="env-value">
-                    <input
-                      id="settings-byok-model"
-                      className="env-input env-mono"
-                      type="text"
-                      autoComplete="off"
-                      placeholder="model id"
-                      value={byokCustomModel}
-                      onChange={(event) => { setByokCustomModel(event.target.value); setByokError(''); setByokNote('') }}
-                    />
-                  </div>
-                </div>
-              </>
-            )}
-
-            <div className="env-row">
-              <span className="env-key">
-                <label htmlFor="settings-byok-key">BROWSER_API_KEY</label>
-                {hasBrowserKey && (
-                  <button className="settings-link-button" type="button" onClick={removeBrowserKey}>Remove</button>
-                )}
-              </span>
-              <div className="env-value">
-                <span className="env-state">{browserKeyLabel(browserLlm.apiKey)}</span>
-                <input
-                  id="settings-byok-key"
-                  className="env-input"
-                  type="password"
-                  autoComplete="off"
-                  data-agent-check="key"
-                  placeholder={hasBrowserKey ? 'paste to replace' : 'paste key (browser only)'}
-                  value={byokKeyInput}
-                  onChange={(event) => { setByokKeyInput(event.target.value); setByokError(''); setByokNote('') }}
-                />
-                <button
-                  className="settings-link-button"
-                  type="button"
-                  disabled={!byokKeyInput.trim() || byokBusy}
-                  onClick={() => void applyBrowserKey()}
-                >
-                  {byokBusy ? 'Checking…' : 'Use in this browser'}
-                </button>
-              </div>
-              {byokNote && <p className="env-hint">{byokNote}</p>}
-              {byokError && <p className="settings-note settings-note-error" role="alert">{byokError}</p>}
-              {!hasBrowserKey && browserLlm.mode === 'mine' && (
-                <p className="env-hint">No browser key entered yet — chat stays on the free house service until you add one.</p>
-              )}
-              {hasBrowserKey && (
-                <p className="env-hint">Held in memory and session storage for this tab only — cleared when you remove it, sign out, or close the tab.</p>
-              )}
-            </div>
+            {browserKeySection}
 
             <div className="env-row">
               <span className="env-key" id="settings-mcp-key">MCP_SERVERS</span>
