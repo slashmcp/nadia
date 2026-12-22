@@ -1,16 +1,17 @@
 import { get, head, put } from '@vercel/blob'
 import { DEFAULT_PROFILE, personKeyFromEmail, type PersonProfile } from '@/lib/person'
+import { VOICE_IDS } from '@/lib/profile-options'
 
 /**
  * Per-person home in Vercel Blob storage.
  *
  * Every signed-in person gets one home under people/<personKey>/:
- * - profile.json — their PersonProfile (key fields are references only)
+ * - profile.json — their PersonProfile
  * - memory.md — their memory file (starts empty)
  * - charter.md — their charter additions (starts empty)
  * - receipts.json — their receipts array (starts empty)
  * - usage.json — their free-tier counters (starts at zero)
- * - secrets.json — their encrypted API keys (lib/secrets.ts only)
+ * - secrets.json — their encrypted MCP tokens/OAuth connections only (lib/secrets.ts)
  *
  * The store is optional until it is provisioned: when
  * BLOB_READ_WRITE_TOKEN is unset, every function here degrades to
@@ -32,14 +33,12 @@ const USAGE_FILE = 'usage.json'
  */
 export const FREE_TIER_HOUSE_REPLIES_PER_MONTH = 250
 
-/** Per-person usage counters (free-tier meter + face-key check note). */
+/** Per-person usage counters (free-tier meter + setup-nudge bookkeeping). */
 export interface PersonUsage {
   /** Successful chat replies served on the house LLM key this period. */
   houseChatReplies: number
   /** Calendar month the counter belongs to, 'YYYY-MM' in UTC. */
   period: string
-  /** ISO timestamp of the last failed mint on the person's own Simli key, or null. */
-  lastMintFailedAt: string | null
   /**
    * Setup-nudge bookkeeping (her second job): how many times each
    * missing ENV item has been offered, by item id. An item is offered
@@ -56,14 +55,13 @@ function currentPeriod(): string {
 }
 
 function defaultUsage(): PersonUsage {
-  return { houseChatReplies: 0, period: currentPeriod(), lastMintFailedAt: null, setupNudges: {}, setupNudgeLast: null }
+  return { houseChatReplies: 0, period: currentPeriod(), setupNudges: {}, setupNudgeLast: null }
 }
 
 function mergeUsage(value: unknown): PersonUsage {
   const usage = defaultUsage()
   if (!value || typeof value !== 'object') return usage
   const stored = value as Partial<PersonUsage>
-  if (typeof stored.lastMintFailedAt === 'string') usage.lastMintFailedAt = stored.lastMintFailedAt
   // A counter from a previous month reads as zero; it is rewritten on
   // the next increment.
   if (stored.period === usage.period && typeof stored.houseChatReplies === 'number' && stored.houseChatReplies > 0) {
@@ -129,14 +127,7 @@ function mergeProfile(value: unknown): PersonProfile {
   const stored = value as Partial<PersonProfile>
   return {
     faceId: typeof stored.faceId === 'string' && stored.faceId ? stored.faceId : DEFAULT_PROFILE.faceId,
-    voiceId: typeof stored.voiceId === 'string' && stored.voiceId ? stored.voiceId : DEFAULT_PROFILE.voiceId,
-    simliKeyRef: typeof stored.simliKeyRef === 'string' ? stored.simliKeyRef : null,
-    otariKeyRef: typeof stored.otariKeyRef === 'string' ? stored.otariKeyRef : null,
-    elevenlabsKeyRef: typeof stored.elevenlabsKeyRef === 'string' ? stored.elevenlabsKeyRef : null,
-    openaiKeyRef: typeof stored.openaiKeyRef === 'string' ? stored.openaiKeyRef : null,
-    geminiKeyRef: typeof stored.geminiKeyRef === 'string' ? stored.geminiKeyRef : null,
-    anthropicKeyRef: typeof stored.anthropicKeyRef === 'string' ? stored.anthropicKeyRef : null,
-    brainPreference: stored.brainPreference === 'mine' ? 'mine' : 'house',
+    voiceId: typeof stored.voiceId === 'string' && VOICE_IDS.includes(stored.voiceId) ? stored.voiceId : DEFAULT_PROFILE.voiceId,
     mcpTools: Array.isArray(stored.mcpTools) ? stored.mcpTools.filter((tool): tool is string => typeof tool === 'string') : [],
     mcpServers: parseMcpServers(stored.mcpServers),
     charterAdditions: typeof stored.charterAdditions === 'string' ? stored.charterAdditions : '',
@@ -352,20 +343,6 @@ export async function incrementHouseChatUsage(email: string): Promise<PersonUsag
     usage.period = currentPeriod()
     await savePersonUsage(email, usage)
     return usage
-  })
-}
-
-/**
- * Record (or clear, with null) the last failed mint on the person's own
- * Simli key, so Settings can show a "last check failed" note. Stores
- * only the fact and the time — never any key material.
- */
-export async function recordSimliMintFailure(email: string, failedAt: string | null): Promise<void> {
-  await serializeUsage(email, async () => {
-    const usage = await getPersonUsage(email)
-    if (usage.lastMintFailedAt === failedAt) return
-    usage.lastMintFailedAt = failedAt
-    await savePersonUsage(email, usage)
   })
 }
 

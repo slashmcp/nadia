@@ -1,8 +1,5 @@
 import { NextResponse } from 'next/server'
 import { auth } from '@/auth'
-import { FREE_TIER_HOUSE_REPLIES_PER_MONTH, getPersonHome, getPersonUsage } from '@/lib/people'
-import { getPersonKey, personHasKey } from '@/lib/secrets'
-import { PERSONAL_LLM_PROVIDERS } from '@/lib/llm-providers'
 
 export const runtime = 'nodejs'
 export const maxDuration = 60
@@ -46,21 +43,11 @@ function throttled(visitorKey: string): boolean {
   return recent.length > THROTTLE_LIMIT
 }
 
-/**
- * One way of paying for a look. The personal-provider entries come
- * from the shared table in lib/llm-providers.ts — the same table the
- * chat route resolves through and the profile route validates
- * against — so a retired personal model is repaired in exactly one
- * place for both routes.
- */
 interface VisionAttempt {
   baseUrl: string
   key: string
   model: string
   pathLabel: string
-  /** The Settings label ('OpenAI', 'Otari', …) for error messages. */
-  label: string
-  personal: boolean
   temperature?: number
   tokenLimitField: 'max_tokens' | 'max_completion_tokens'
   reasoningEffort?: string
@@ -144,111 +131,16 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'That photo didn’t come through as an image I can look at — please try another one.' }, { status: 400 })
   }
 
-  // Whose key pays for the look — the chat route's resolution under
-  // the same Dec 15 ruling. This route used to mirror the OLD chat
-  // rule (a personal provider key ran first and NEVER fell back),
-  // which is how a signed-in photo died on a retired personal model
-  // while anonymous looks — served by the house key — kept working.
-  // Now: the house vision path is the default for signed-in visitors
-  // too; a personal key serves only when its owner opted in ("Run
-  // Nadia on: My key"); and ANY failure of a personal attempt — an
-  // unreadable key, an upstream error of any status, a throw, an
-  // empty description — is logged (callVision logs every failure)
-  // and retried ONCE on the house path while their free tier lasts.
-  // At the cap the fence is the chat fence: an opted-in working
-  // personal key runs; with none, the 402 below. Looks are not
-  // metered, exactly as before this change.
-  const houseAttempt = (): VisionAttempt | null => {
-    const houseKey = process.env.LLM_API_KEY
-    if (!houseKey) return null
-    return { baseUrl, key: houseKey, model: 'google/gemini-2.5-flash', pathLabel: 'Otari (house key)', label: 'Otari', personal: false, temperature: 0.2, tokenLimitField: 'max_tokens' }
-  }
-  let attempts: VisionAttempt[] = []
-  if (!email) {
-    const house = houseAttempt()
-    if (!house) return NextResponse.json({ error: 'Nadia’s snapshot service is not configured.' }, { status: 503 })
-    attempts = [house]
-  } else {
-    const profile = await getPersonHome(email)
-    const usage = await getPersonUsage(email)
-    const tierLeft = FREE_TIER_HOUSE_REPLIES_PER_MONTH - usage.houseChatReplies
-    let personal: VisionAttempt | null = null
-    let unreadableKeyLabel: string | null = null
-    if (profile.brainPreference === 'mine') {
-      for (const provider of PERSONAL_LLM_PROVIDERS) {
-        if (!(await personHasKey(email, provider.kind))) continue
-        const key = await getPersonKey(email, provider.kind)
-        if (!key) { unreadableKeyLabel = provider.label; break }
-        personal = {
-          baseUrl: provider.baseUrl,
-          key,
-          model: provider.model,
-          pathLabel: `${provider.label} (personal key)`,
-          label: provider.label,
-          personal: true,
-          // Vision wants a factual 0.2 — but only a provider whose
-          // model accepts a temperature at all is sent one (the
-          // shared table's temperature doubles as that capability
-          // flag; OpenAI's reasoning family rejects the field).
-          temperature: provider.temperature === undefined ? undefined : 0.2,
-          tokenLimitField: provider.tokenLimitField,
-          reasoningEffort: provider.reasoningEffort,
-        }
-        break
-      }
-      if (!personal && !unreadableKeyLabel && (await personHasKey(email, 'otari'))) {
-        const key = await getPersonKey(email, 'otari')
-        if (!key) unreadableKeyLabel = 'Otari'
-        else personal = { baseUrl, key, model: 'google/gemini-2.5-flash', pathLabel: 'Otari (personal key)', label: 'Otari', personal: true, temperature: 0.2, tokenLimitField: 'max_tokens' }
-      }
-    }
-    if (unreadableKeyLabel) {
-      console.error(`see: personal ${unreadableKeyLabel} key on file could not be decrypted — the house vision path will answer instead`)
-    }
-    if (personal) {
-      attempts = [personal]
-      if (tierLeft > 0) {
-        const house = houseAttempt()
-        if (house) attempts.push(house)
-      }
-    } else if (tierLeft > 0) {
-      const house = houseAttempt()
-      if (!house) return NextResponse.json({ error: 'Nadia’s snapshot service is not configured.' }, { status: 503 })
-      attempts = [house]
-    } else if (unreadableKeyLabel) {
-      return NextResponse.json(
-        { error: `Your ${unreadableKeyLabel} key didn’t work — check it in Settings.`, code: 'personal_key_rejected' },
-        { status: 502 },
-      )
-    } else {
-      return NextResponse.json(
-        { error: 'You’ve used this month’s free chats. Add an LLM key of your own in Settings — Otari, OpenAI, Gemini, or Anthropic — or switch “Run Nadia on” to My key, and Nadia runs on your key.', code: 'free_tier_exhausted' },
-        { status: 402 },
-      )
-    }
-  }
+  // Vision runs strictly on the house key for every visitor (signed-in
+  // or anonymous), never on a visitor-supplied key. Looks are not
+  // metered against the chat free tier.
+  const houseKey = process.env.LLM_API_KEY
+  if (!houseKey) return NextResponse.json({ error: 'Nadia’s snapshot service is not configured.' }, { status: 503 })
 
-  for (let index = 0; index < attempts.length; index += 1) {
-    const attempt = attempts[index]
-    const result = await callVision(attempt, image)
-    if (result.ok) return described(result.description)
-    if (attempt.personal && index + 1 < attempts.length) {
-      console.error(`see: personal vision failed on ${attempt.label} — falling back to the house vision path`)
-      continue
-    }
-    if (attempt.personal && (result.status === 401 || result.status === 403)) {
-      return NextResponse.json(
-        { error: `Your ${attempt.label} key didn’t work — check it in Settings.`, code: 'personal_key_rejected' },
-        { status: 502 },
-      )
-    }
-    if (attempt.personal) {
-      return NextResponse.json(
-        { error: 'I couldn’t look at that photo just now — please try again.', code: 'personal_key_failed' },
-        { status: 502 },
-      )
-    }
-    return NextResponse.json({ error: 'I couldn’t look at that photo just now — please try again.' }, { status: 502 })
-  }
+  const result = await callVision(
+    { baseUrl, key: houseKey, model: 'google/gemini-2.5-flash', pathLabel: 'Otari (house key)', temperature: 0.2, tokenLimitField: 'max_tokens' },
+    image,
+  )
+  if (result.ok) return described(result.description)
   return NextResponse.json({ error: 'I couldn’t look at that photo just now — please try again.' }, { status: 502 })
 }

@@ -5,6 +5,7 @@ const nextConfig = {
   },
   outputFileTracingIncludes: {
     '/api/chat': ['./CHARTER.md', './nadia-lab-brief.md'],
+    '/api/chat-context': ['./CHARTER.md', './nadia-lab-brief.md'],
   },
   images: {
     unoptimized: true,

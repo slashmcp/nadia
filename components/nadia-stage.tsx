@@ -7,7 +7,21 @@ import { LogLevel, SimliClient } from 'simli-client'
 import { signIn, signOut, useSession } from 'next-auth/react'
 import { SettingsPanel } from './settings-panel'
 import { NadiaChart } from './nadia-chart'
-import { extractChartSpec, parseChartSpec, type ChartSpec } from '@/lib/chart'
+import { extractChartSpec, isChartGrounded, parseChartSpec, type ChartSpec } from '@/lib/chart'
+import {
+  BYOK_CHANGED_EVENT,
+  clearBrowserLlmKey,
+  getActiveBrowserLlmConfig,
+  streamBrowserLlmChat,
+  turnNeedsHouseTools,
+} from '@/lib/browser-llm'
+import {
+  extractChoices,
+  extractMemoryProposal,
+  extractSettingProposal,
+  type ReplyChoice,
+  type SettingProposal,
+} from '@/lib/reply-markers'
 
 type Status = 'Connecting' | 'Ready' | 'Offline'
 type Message = { role: 'user' | 'assistant'; content: string }
@@ -20,20 +34,7 @@ type TranscriptEntry = {
   streaming?: boolean
 }
 const DEFAULT_VISIBLE_CAPTION_LINES = 4
-type ReplyChoice = { label: string; message?: string; url?: string; action?: 'signin' | 'mcp-proof' | 'x402-proof' }
 type MemoryProposalState = { text: string; state: 'pending' | 'saving' | 'saved' | 'error' }
-
-type SettingProposal = {
-  kind: 'voice' | 'voiceCustom' | 'face' | 'mcpServer' | 'charter' | 'key' | 'goals'
-  label: string
-  voiceId?: string
-  voiceQuery?: string
-  faceId?: string
-  name?: string
-  url?: string
-  text?: string
-  keyKind?: 'simli' | 'elevenlabs' | 'otari' | 'openai' | 'gemini' | 'anthropic'
-}
 type SettingProposalState = { setting: SettingProposal; state: 'pending' | 'saving' | 'saved' | 'error'; errorText?: string }
 
 type Suggestion = { label: string; message: string; action?: 'mcp-proof' | 'x402-proof' }
@@ -324,8 +325,8 @@ export function NadiaStage() {
   const [messages, setMessages] = useState<Message[]>([])
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [faceNotice, setFaceNotice] = useState('')
   const [memoryProposal, setMemoryProposal] = useState<MemoryProposalState | null>(null)
+  const chatContextRef = useRef<{ systemContent: string; groundedContextTexts: string[]; signedIn: boolean } | null>(null)
   const [settingProposal, setSettingProposal] = useState<SettingProposalState | null>(null)
   const [replyChoices, setReplyChoices] = useState<ReplyChoice[]>([])
   const [copiedAction, setCopiedAction] = useState('')
@@ -479,6 +480,51 @@ export function NadiaStage() {
     setStatus(next)
   }, [])
 
+  const fetchChatContext = useCallback(async () => {
+    try {
+      const response = await fetch('/api/chat-context', { cache: 'no-store' })
+      if (!response.ok) return null
+      const data = (await response.json().catch(() => null)) as {
+        systemContent?: unknown
+        groundedContextTexts?: unknown
+        signedIn?: unknown
+      } | null
+      if (typeof data?.systemContent !== 'string' || !data.systemContent) return null
+      const grounded = Array.isArray(data.groundedContextTexts)
+        ? data.groundedContextTexts.filter((item): item is string => typeof item === 'string')
+        : []
+      const ctx = {
+        systemContent: data.systemContent,
+        groundedContextTexts: grounded,
+        signedIn: data.signedIn === true,
+      }
+      chatContextRef.current = ctx
+      return ctx
+    } catch {
+      return null
+    }
+  }, [])
+
+  // Refresh the prompt context (zero keys) whenever the user signs
+  // in/out, closes Settings, or changes their browser-only BYOK state.
+  useEffect(() => {
+    chatContextRef.current = null
+    if (getActiveBrowserLlmConfig()) {
+      void fetchChatContext()
+    }
+  }, [fetchChatContext, sessionEmail, settingsOpen])
+
+  useEffect(() => {
+    const onByokChanged = () => {
+      chatContextRef.current = null
+      if (getActiveBrowserLlmConfig()) {
+        void fetchChatContext()
+      }
+    }
+    window.addEventListener(BYOK_CHANGED_EVENT, onByokChanged)
+    return () => window.removeEventListener(BYOK_CHANGED_EVENT, onByokChanged)
+  }, [fetchChatContext])
+
   useEffect(() => {
     let cancelled = false
     const isOffline = () => statusRef.current === 'Offline'
@@ -493,12 +539,8 @@ export function NadiaStage() {
     const setup = async () => {
       try {
         const tokenResponse = await fetch('/api/face-session', { method: 'POST' })
-        const tokenData = (await tokenResponse.json().catch(() => null)) as { session_token?: string; code?: string } | null
+        const tokenData = (await tokenResponse.json().catch(() => null)) as { session_token?: string } | null
         if (!tokenResponse.ok) {
-          // A personal Simli key failure gets its own notice — it is the
-          // visitor's key, not a busy house face, and the copy says so.
-          if (tokenData?.code === 'personal_key_rejected') setFaceNotice('Your Simli key didn’t work — check it in Settings. Chat and voice are still ready.')
-          else if (tokenData?.code === 'personal_key_unreachable') setFaceNotice('Simli couldn’t be reached on your key — try again in a moment.')
           throw new Error('Face session unavailable')
         }
         const token = tokenData?.session_token
@@ -914,7 +956,7 @@ export function NadiaStage() {
       const houseLeft = (tier as { houseRepliesLeft?: unknown } | undefined)?.houseRepliesLeft
       if (typeof houseLeft === 'number' && houseLeft <= 20 && !tierNoticeShownRef.current) {
         tierNoticeShownRef.current = true
-        setNotice('Your free chats are nearly used up — add an LLM key of your own in Settings (Otari, OpenAI, Gemini, or Anthropic) and Nadia keeps running on your key.')
+        setNotice('Your free chats are nearly used up — add an LLM key of your own in Settings. It stays in your browser and goes straight to the provider.')
       }
     }
     const applyDone = (data: { reply: string; chart?: unknown; memoryProposal?: unknown; settingProposal?: unknown; choices?: unknown; tier?: unknown }) => {
@@ -974,7 +1016,15 @@ export function NadiaStage() {
       }
     }
 
-    try {
+    const resetPartialTurn = () => {
+      removeTranscript(assistantEntryId)
+      speechBuffer = ''
+      fenceOpen = false
+      spokeAny = false
+      speechQueueRef.current = speechQueueRef.current.filter((item) => item.gen !== gen)
+    }
+
+    const runHouseChatTurn = async (options?: { afterBrowserKeyFailure?: boolean }): Promise<void> => {
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -982,15 +1032,14 @@ export function NadiaStage() {
       })
       const contentType = response.headers.get('content-type') ?? ''
       if (!response.ok || !response.body || !contentType.includes('application/x-ndjson')) {
-        // Errors known before generation starts arrive as plain JSON
-        // (and so does any older deployment's whole reply).
         const data = (await response.json().catch(() => null)) as {
           reply?: unknown; chart?: unknown; error?: unknown; code?: unknown; memoryProposal?: unknown; settingProposal?: unknown; choices?: unknown; tier?: unknown
         } | null
         if (!response.ok || !data || typeof data.reply !== 'string') {
-          // The free-tier pause is a system notice, not a reply from
-          // Nadia and not an error — she never said it.
           if (data?.code === 'free_tier_exhausted' && typeof data.error === 'string') {
+            if (options?.afterBrowserKeyFailure) {
+              throw new Error('Your personal key didn’t work — check it in Settings.')
+            }
             setIsThinking(false)
             setNotice(data.error)
             return
@@ -1004,9 +1053,6 @@ export function NadiaStage() {
         return
       }
 
-      // Streamed reply: deltas grow the caption and feed the speech
-      // pump sentence by sentence; a reset means a tool round followed
-      // and the partial was only a preamble — drop what is unspoken.
       const reader = response.body.getReader()
       const decoder = new TextDecoder()
       let ndBuffer = ''
@@ -1020,11 +1066,7 @@ export function NadiaStage() {
           drainSpeech(false)
         } else if (event.type === 'reset') {
           streamed = ''
-          removeTranscript(assistantEntryId)
-          speechBuffer = ''
-          fenceOpen = false
-          spokeAny = false
-          speechQueueRef.current = speechQueueRef.current.filter((item) => item.gen !== gen)
+          resetPartialTurn()
         } else if (event.type === 'error') {
           streamError = typeof event.error === 'string' && event.error ? event.error : 'Nadia is unavailable right now.'
         } else if (event.type === 'done' && typeof event.reply === 'string') {
@@ -1049,12 +1091,89 @@ export function NadiaStage() {
       }
       if (streamError) throw new Error(streamError)
       if (!sawDone) throw new Error('Nadia is unavailable right now.')
+    }
+
+    try {
+      const browserLlm = getActiveBrowserLlmConfig()
+      if (browserLlm && !turnNeedsHouseTools(trimmed)) {
+        const context = chatContextRef.current ?? (await fetchChatContext())
+        if (!context) {
+          await runHouseChatTurn()
+          return
+        }
+        let streamed = ''
+        try {
+          const result = await streamBrowserLlmChat({
+            config: browserLlm,
+            systemContent: context.systemContent,
+            messages: nextMessages.slice(-24),
+            onDelta: (chunk) => {
+              streamed += chunk
+              upsertTranscript(assistantEntryId, { speaker: 'nadia', text: streamed, streaming: true })
+              speechBuffer += chunk
+              drainSpeech(false)
+            },
+          })
+          if (result.requestedHouseTools) {
+            resetPartialTurn()
+            await runHouseChatTurn()
+            return
+          }
+          const finalText = result.text.trim()
+          const withChart = extractChartSpec(finalText)
+          let chart: ChartSpec | null = withChart.chart
+          if (chart) {
+            const grounded = isChartGrounded(chart, {
+              contextTexts: [
+                ...context.groundedContextTexts,
+                ...nextMessages.slice(-24).map((m) => m.content),
+              ],
+              toolTexts: [],
+            })
+            if (!grounded) {
+              console.warn(`[chat] dropped ungrounded browser-direct chart "${chart.title}"`)
+              chart = null
+            }
+          }
+          const withChoices = extractChoices(withChart.reply)
+          const afterSetting = context.signedIn ? extractSettingProposal(withChoices.reply) : { reply: withChoices.reply, setting: null }
+          const extracted = context.signedIn ? extractMemoryProposal(afterSetting.reply) : { reply: afterSetting.reply, proposal: null }
+          let reply = extracted.reply
+          if (!reply && chart) reply = 'Here is the chart.'
+          const leadingTrim = result.text.length - result.text.trimStart().length
+          const remaining = reply.slice(Math.max(0, result.emitted - leadingTrim))
+          if (remaining) {
+            speechBuffer += remaining
+          }
+          sawDone = true
+          applyDone({
+            reply,
+            ...(chart ? { chart } : {}),
+            ...(extracted.proposal ? { memoryProposal: extracted.proposal } : {}),
+            ...(afterSetting.setting ? { settingProposal: afterSetting.setting } : {}),
+            ...(withChoices.choices.length ? { choices: withChoices.choices } : {}),
+          })
+          drainSpeech(true)
+          if (!spokeAny) enqueueSentence(gen, 'Here you go — it is in the box below.')
+          if (!speechRunningRef.current && !speechQueueRef.current.length) setIsThinking(false)
+          return
+        } catch (browserErr) {
+          console.warn(
+            '[chat] browser-direct LLM failed — retrying once on house service:',
+            browserErr instanceof Error ? browserErr.message : 'unknown error',
+          )
+          resetPartialTurn()
+          await runHouseChatTurn({ afterBrowserKeyFailure: true })
+          return
+        }
+      }
+      await runHouseChatTurn()
     } catch (reason) {
       if (!sawDone) removeTranscript(assistantEntryId)
       setIsThinking(false)
       setError(reason instanceof Error ? reason.message : 'I couldn’t send that just now.')
     }
-  }, [appendTranscript, enqueueSentence, isThinking, messages, nextEntryId, removeTranscript, speakText, stopSpeech, upsertTranscript])
+  }, [appendTranscript, enqueueSentence, fetchChatContext, isThinking, messages, nextEntryId, removeTranscript, speakText, stopSpeech, upsertTranscript])
 
   // Memory writes only on the person's approval (charter). A decline
   // simply dismisses the proposal — nothing is written, no receipt.
@@ -1101,7 +1220,6 @@ export function NadiaStage() {
     try {
       let patch: Record<string, unknown> | null = null
       if (setting.kind === 'voice' && setting.voiceId) patch = { voiceId: setting.voiceId }
-      else if (setting.kind === 'voiceCustom' && setting.voiceQuery) patch = { voiceId: setting.voiceQuery }
       else if (setting.kind === 'face' && setting.faceId) patch = { faceId: setting.faceId }
       else if (setting.kind === 'charter' && setting.text) patch = { charterAdditions: setting.text }
       else if (setting.kind === 'goals' && setting.text) patch = { goals: setting.text }
@@ -1447,7 +1565,7 @@ export function NadiaStage() {
               {accountMenuOpen && (
                 <div className="account-menu" role="menu">
                   <button className="account-menu-item" type="button" role="menuitem" onClick={() => { setAccountMenuOpen(false); setSettingsOpen(true) }}>Settings</button>
-                  <button className="account-menu-item" type="button" role="menuitem" onClick={() => { setAccountMenuOpen(false); void signOut() }}>Sign out</button>
+                  <button className="account-menu-item" type="button" role="menuitem" onClick={() => { setAccountMenuOpen(false); clearBrowserLlmKey(); void signOut() }}>Sign out</button>
                 </div>
               )}
             </div>
@@ -1465,7 +1583,7 @@ export function NadiaStage() {
       <section className="stage-dock" aria-label="Conversation with Nadia">
         {hasDockExtras && (
           <div className="dock-extras">
-            {status === 'Offline' && <div className="offline-notice" role="status">{faceNotice || 'Face unavailable — chat and voice are ready.'}</div>}
+            {status === 'Offline' && <div className="offline-notice" role="status">Face unavailable — chat and voice are ready.</div>}
             {notice && <div className="error-note" role="status">{notice}</div>}
             {error && <div className="error-note" role="status">{error}</div>}
             {memoryProposal && (

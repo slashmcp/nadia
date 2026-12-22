@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { DEFAULT_PROFILE } from '@/lib/person'
 import { ensurePersonHome, getPersonHome } from '@/lib/people'
-import { getPersonKey, personHasKey } from '@/lib/secrets'
+import { VOICE_IDS } from '@/lib/profile-options'
 
 export const runtime = 'nodejs'
 export const maxDuration = 60
@@ -45,7 +45,8 @@ export async function POST(request: Request) {
   const email = session?.user?.email
   if (email) {
     await ensurePersonHome(email)
-    voiceId = (await getPersonHome(email)).voiceId || voiceId
+    const chosenVoice = (await getPersonHome(email)).voiceId
+    voiceId = VOICE_IDS.includes(chosenVoice) ? chosenVoice : DEFAULT_PROFILE.voiceId
   }
 
   if (voiceId.startsWith('kokoro:')) {
@@ -72,35 +73,10 @@ export async function POST(request: Request) {
     }
   }
 
-  // A signed-in person with their own ElevenLabs key speaks on their
-  // account. A failing personal key NEVER falls back to a house key —
-  // the failure is theirs to fix, and the response says so.
-  if (email && (await personHasKey(email, 'elevenlabs'))) {
-    const personalKey = await getPersonKey(email, 'elevenlabs')
-    if (!personalKey) {
-      return NextResponse.json(
-        { error: 'Your ElevenLabs key didn’t work — check it in Settings.', code: 'personal_key_rejected' },
-        { status: 502 },
-      )
-    }
-    const result = await callElevenLabs(personalKey, voiceId, text)
-    if (result.ok) return audioResponse(result.audio)
-    if (result.status === 401 || result.status === 403) {
-      return NextResponse.json(
-        { error: 'Your ElevenLabs key didn’t work — check it in Settings.', code: 'personal_key_rejected' },
-        { status: 502 },
-      )
-    }
-    return NextResponse.json(
-      { error: 'Speech generation is unavailable.', code: 'personal_key_failed' },
-      { status: 502 },
-    )
-  }
-
-  // House keys: the primary serves everyone else, and the backup key
-  // (a separate account, set in ELEVENLABS_API_KEY_BACKUP) takes over
-  // when the primary fails — a dead primary must never mute Nadia for
-  // visitors and judges.
+  // House keys: the primary serves ElevenLabs voices (Matilda), and
+  // the backup key (a separate account, ELEVENLABS_API_KEY_BACKUP)
+  // takes over when the primary fails — a dead primary must never mute
+  // Nadia for visitors and judges.
   const houseKeys = [process.env.ELEVENLABS_API_KEY, process.env.ELEVENLABS_API_KEY_BACKUP]
     .map((value) => value?.trim())
     .filter((value, index, all): value is string => Boolean(value) && all.indexOf(value) === index)

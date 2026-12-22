@@ -1,59 +1,134 @@
 /**
- * LLM providers a person can bring their own key for — the single
- * source of truth for the personal-brain table. The chat route
- * (app/api/chat/route.ts) resolves personal keys through it, and the
- * profile route (app/api/profile/route.ts) validates a freshly pasted
- * key against the exact model named here, so a pairing that would fail
- * at chat time fails at save time instead.
- *
- * Each provider exposes an OpenAI-compatible chat endpoint, so the
- * chat route speaks the same protocol to all of them; only the base
- * URL, model, key — and the request shape below — change. Precedence
- * is the array order: OpenAI, then Anthropic, then Gemini.
- *
- * Request shape is per provider because the providers do not accept
- * the same parameters:
- * - OpenAI shut gpt-5-mini down on Dec 11, 2026 (calls now 404 with
- *   code model_not_found — "The model `gpt-5-mini` has been
- *   deprecated"); its deprecations page names gpt-6.1-terra as the
- *   replacement, so the OpenAI entry names terra. The GPT-5/6
- *   reasoning families reject a non-default `temperature` and reject
- *   `max_tokens` in favour of `max_completion_tokens`, so the entry
- *   omits temperature and uses the completion-tokens field; it also
- *   pins reasoning_effort to 'none' so a short chat reply is not
- *   spent on reasoning tokens, and — per terra's model page, "Tool
- *   calling requires the Responses API" — it cannot take tool calls
- *   on Chat Completions, so the chat route sends it none (the house
- *   brain keeps the tools; porting this leg to the Responses API is
- *   the follow-up if tools on a personal OpenAI key are ever wanted).
- * - The Gemini entry names gemini-3.5-flash-lite: Google retired
- *   gemini-2.5-flash for new-user keys (a chat call 404s with "no
- *   longer available to new users… use models/gemini-3.5-flash-lite"),
- *   which is the failure that made every signed-in turn on a personal
- *   Gemini key die while anonymous chat — the house path — kept
- *   working. (Verified live against a real new-user key, Dec 15.)
+ * Browser-direct LLM providers a visitor can bring their own key for.
+ * Client-safe (zero Node imports): visitor keys live strictly in the
+ * browser (memory + sessionStorage) and requests go straight from the
+ * browser to the provider or router endpoint chosen here — never to
+ * Nadia's server or core.seller.glazyr.com.
  */
-export interface PersonalLlmProvider {
-  kind: 'openai' | 'anthropic' | 'gemini'
+export type BrowserLlmProviderId = 'otari' | 'openai' | 'anthropic' | 'gemini' | 'custom'
+
+export interface BrowserLlmPreset {
+  id: Exclude<BrowserLlmProviderId, 'custom'>
   label: string
   baseUrl: string
   model: string
-  /** Sampling temperature for the chat call; undefined omits the field entirely. */
   temperature?: number
-  /** Which token-limit field this provider's chat endpoint accepts. */
   tokenLimitField: 'max_tokens' | 'max_completion_tokens'
-  /** Reasoning effort for reasoning models; undefined omits the field. */
   reasoningEffort?: string
-  /** Whether this model accepts tool calls on Chat Completions at all. */
-  chatCompletionsTools: boolean
+  browserHeaders?: Record<string, string>
+  keyUrl: string
+  /** Optional model-list endpoint check before test-chat validation. */
+  modelsUrl?: string
+  modelsHeaders?: (apiKey: string) => Record<string, string>
 }
 
-export const PERSONAL_LLM_PROVIDERS: PersonalLlmProvider[] = [
-  { kind: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.1-terra', tokenLimitField: 'max_completion_tokens', reasoningEffort: 'none', chatCompletionsTools: false },
-  { kind: 'anthropic', label: 'Anthropic', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-5', temperature: 0.65, tokenLimitField: 'max_tokens', chatCompletionsTools: true },
-  { kind: 'gemini', label: 'Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-3.5-flash-lite', temperature: 0.65, tokenLimitField: 'max_tokens', chatCompletionsTools: true },
+export const BROWSER_LLM_PRESETS: BrowserLlmPreset[] = [
+  {
+    id: 'otari',
+    label: 'Otari',
+    baseUrl: 'https://api.otari.ai/api/v1',
+    model: 'google/gemini-2.5-flash',
+    temperature: 0.65,
+    tokenLimitField: 'max_tokens',
+    keyUrl: 'https://otari.ai',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-6.1-terra',
+    tokenLimitField: 'max_completion_tokens',
+    reasoningEffort: 'none',
+    keyUrl: 'https://platform.openai.com/api-keys',
+    modelsUrl: 'https://api.openai.com/v1/models',
+    modelsHeaders: (apiKey) => ({ authorization: `Bearer ${apiKey}` }),
+  },
+  {
+    id: 'anthropic',
+    label: 'Anthropic',
+    baseUrl: 'https://api.anthropic.com/v1',
+    model: 'claude-sonnet-4-5',
+    temperature: 0.65,
+    tokenLimitField: 'max_tokens',
+    browserHeaders: { 'anthropic-dangerous-direct-browser-access': 'true' },
+    keyUrl: 'https://console.anthropic.com/settings/keys',
+    modelsUrl: 'https://api.anthropic.com/v1/models',
+    modelsHeaders: (apiKey) => ({
+      'x-api-key': apiKey,
+      'anthropic-version': '2023-06-01',
+      'anthropic-dangerous-direct-browser-access': 'true',
+    }),
+  },
+  {
+    id: 'gemini',
+    label: 'Gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    model: 'gemini-3.5-flash-lite',
+    temperature: 0.65,
+    tokenLimitField: 'max_tokens',
+    keyUrl: 'https://aistudio.google.com/apikey',
+    modelsUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/models',
+    modelsHeaders: (apiKey) => ({ authorization: `Bearer ${apiKey}` }),
+  },
 ]
 
-export function personalProvider(kind: 'openai' | 'anthropic' | 'gemini'): PersonalLlmProvider {
-  return PERSONAL_LLM_PROVIDERS.find((provider) => provider.kind === kind) as PersonalLlmProvider
+export function getLlmPreset(id: Exclude<BrowserLlmProviderId, 'custom'>): BrowserLlmPreset {
+  return BROWSER_LLM_PRESETS.find((preset) => preset.id === id) as BrowserLlmPreset
+}
+
+export interface BrowserLlmTargetConfig {
+  provider: BrowserLlmProviderId
+  apiKey: string
+  customBaseUrl?: string
+  customModel?: string
+}
+
+export interface ResolvedBrowserLlmTarget {
+  label: string
+  baseUrl: string
+  endpoint: string
+  model: string
+  temperature?: number
+  tokenLimitField: 'max_tokens' | 'max_completion_tokens'
+  reasoningEffort?: string
+  headers: Record<string, string>
+}
+
+export function resolveBrowserLlmTarget(config: BrowserLlmTargetConfig): ResolvedBrowserLlmTarget {
+  const apiKey = config.apiKey.trim()
+  if (config.provider === 'custom') {
+    const rawBase = (config.customBaseUrl ?? '').trim().replace(/\/+$/, '')
+    const baseUrl = rawBase.endsWith('/chat/completions')
+      ? rawBase.slice(0, -'/chat/completions'.length)
+      : rawBase
+    const model = (config.customModel ?? '').trim()
+    return {
+      label: 'Custom router',
+      baseUrl,
+      endpoint: `${baseUrl}/chat/completions`,
+      model,
+      temperature: 0.65,
+      tokenLimitField: 'max_tokens',
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        'content-type': 'application/json',
+      },
+    }
+  }
+  const preset = getLlmPreset(config.provider)
+  const baseUrl = preset.baseUrl.replace(/\/+$/, '')
+  return {
+    label: preset.label,
+    baseUrl,
+    endpoint: `${baseUrl}/chat/completions`,
+    model: preset.model,
+    temperature: preset.temperature,
+    tokenLimitField: preset.tokenLimitField,
+    reasoningEffort: preset.reasoningEffort,
+    headers: {
+      authorization: `Bearer ${apiKey}`,
+      'content-type': 'application/json',
+      ...(preset.browserHeaders ?? {}),
+    },
+  }
 }

@@ -5,6 +5,19 @@ import { Check, Loader2, X } from 'lucide-react'
 import type { McpServerEntry, PersonProfile } from '@/lib/person'
 import { MCP_PICKS, type McpPick } from '@/lib/mcp-picks'
 import { FACE_OPTIONS, VOICE_OPTIONS } from '@/lib/profile-options'
+import {
+  BROWSER_LLM_PRESETS,
+  getLlmPreset,
+  type BrowserLlmProviderId,
+} from '@/lib/llm-providers'
+import {
+  clearBrowserLlmKey,
+  getBrowserLlmState,
+  saveBrowserLlmKey,
+  setBrowserLlmMode,
+  validateBrowserLlmKey,
+  type BrowserLlmState,
+} from '@/lib/browser-llm'
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error'
 
@@ -42,8 +55,6 @@ interface ProfileUsage {
   freeTierLimit: number
   houseRepliesUsed: number
   houseRepliesLeft: number
-  otariKeyOnFile: boolean
-  lastMintFailedAt: string | null
 }
 
 function keyRefLabel(ref: string | null): string {
@@ -52,22 +63,31 @@ function keyRefLabel(ref: string | null): string {
   return suffix ? `••••${suffix}` : 'set'
 }
 
+function browserKeyLabel(apiKey: string): string {
+  const trimmed = apiKey.trim()
+  if (!trimmed) return 'not set'
+  const suffix = trimmed.length >= 4 ? trimmed.slice(-4) : ''
+  return suffix ? `••••${suffix} (this browser session)` : 'set (this browser session)'
+}
+
 export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
   const [profile, setProfile] = useState<PersonProfile | null>(null)
   const [usage, setUsage] = useState<ProfileUsage | null>(null)
   const [loadError, setLoadError] = useState('')
-  const [simliKeyInput, setSimliKeyInput] = useState('')
-  const [otariKeyInput, setOtariKeyInput] = useState('')
-  const [elevenlabsKeyInput, setElevenlabsKeyInput] = useState('')
-  const [openaiKeyInput, setOpenaiKeyInput] = useState('')
-  const [geminiKeyInput, setGeminiKeyInput] = useState('')
-  const [anthropicKeyInput, setAnthropicKeyInput] = useState('')
-  const [clearSimliKey, setClearSimliKey] = useState(false)
-  const [clearOtariKey, setClearOtariKey] = useState(false)
-  const [clearElevenlabsKey, setClearElevenlabsKey] = useState(false)
-  const [clearOpenaiKey, setClearOpenaiKey] = useState(false)
-  const [clearGeminiKey, setClearGeminiKey] = useState(false)
-  const [clearAnthropicKey, setClearAnthropicKey] = useState(false)
+  const [browserLlm, setBrowserLlm] = useState<BrowserLlmState>({
+    mode: 'house',
+    provider: 'otari',
+    apiKey: '',
+    customBaseUrl: '',
+    customModel: '',
+  })
+  const [byokProvider, setByokProvider] = useState<BrowserLlmProviderId>('otari')
+  const [byokKeyInput, setByokKeyInput] = useState('')
+  const [byokCustomBaseUrl, setByokCustomBaseUrl] = useState('')
+  const [byokCustomModel, setByokCustomModel] = useState('')
+  const [byokBusy, setByokBusy] = useState(false)
+  const [byokError, setByokError] = useState('')
+  const [byokNote, setByokNote] = useState('')
   const [mcpServers, setMcpServers] = useState<McpServerDraft[]>([])
   const [memoryMd, setMemoryMd] = useState('')
   const [mcpName, setMcpName] = useState('')
@@ -84,30 +104,26 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
   const [houseError, setHouseError] = useState('')
   const [houseNote, setHouseNote] = useState('')
   const mcpTokenRef = useRef<HTMLInputElement>(null)
-  const [customVoiceInput, setCustomVoiceInput] = useState('')
   const [saveState, setSaveState] = useState<SaveState>('idle')
   const [saveError, setSaveError] = useState('')
 
   useEffect(() => {
     if (!open) return
     let cancelled = false
+    const localState = getBrowserLlmState()
+    setBrowserLlm(localState)
+    setByokProvider(localState.provider)
+    setByokKeyInput('')
+    setByokCustomBaseUrl(localState.customBaseUrl)
+    setByokCustomModel(localState.customModel)
+    setByokBusy(false)
+    setByokError('')
+    setByokNote('')
     setProfile(null)
     setUsage(null)
     setLoadError('')
     setSaveState('idle')
     setSaveError('')
-    setSimliKeyInput('')
-    setOtariKeyInput('')
-    setElevenlabsKeyInput('')
-    setOpenaiKeyInput('')
-    setGeminiKeyInput('')
-    setAnthropicKeyInput('')
-    setClearSimliKey(false)
-    setClearOtariKey(false)
-    setClearElevenlabsKey(false)
-    setClearOpenaiKey(false)
-    setClearGeminiKey(false)
-    setClearAnthropicKey(false)
     setMcpServers([])
     setMemoryMd('')
     setMcpName('')
@@ -146,7 +162,6 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
       else setHouseError('The calendar sign-in did not finish — tap Connect to try again.')
       window.history.replaceState(null, '', window.location.pathname)
     }
-    setCustomVoiceInput('')
     void (async () => {
       try {
         const response = await fetch('/api/profile')
@@ -184,10 +199,59 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
     setSaveState('idle')
   }, [])
 
+  const applyBrowserKey = useCallback(async () => {
+    const candidateKey = byokKeyInput.trim()
+    if (!candidateKey || byokBusy) return false
+    setByokBusy(true)
+    setByokError('')
+    setByokNote('')
+    const verdict = await validateBrowserLlmKey({
+      provider: byokProvider,
+      apiKey: candidateKey,
+      customBaseUrl: byokCustomBaseUrl,
+      customModel: byokCustomModel,
+    })
+    setByokBusy(false)
+    if (!verdict.ok) {
+      setByokError(verdict.error)
+      return false
+    }
+    const saved = saveBrowserLlmKey({
+      provider: byokProvider,
+      apiKey: candidateKey,
+      customBaseUrl: byokCustomBaseUrl,
+      customModel: byokCustomModel,
+      mode: 'mine',
+    })
+    setBrowserLlm(saved)
+    setByokKeyInput('')
+    setByokNote('Checked directly with the provider — active in this browser session only.')
+    return true
+  }, [byokBusy, byokCustomBaseUrl, byokCustomModel, byokKeyInput, byokProvider])
+
+  const removeBrowserKey = useCallback(() => {
+    clearBrowserLlmKey()
+    setBrowserLlm(getBrowserLlmState())
+    setByokKeyInput('')
+    setByokError('')
+    setByokNote('Removed from this browser. Back on the free house service.')
+  }, [])
+
   const save = useCallback(async () => {
     if (!profile || saveState === 'saving') return
     setSaveState('saving')
     setSaveError('')
+    // If a visitor pasted a personal LLM key without clicking "Use in
+    // this browser" first, validate and store it strictly in browser
+    // memory/sessionStorage — never in the PUT /api/profile request.
+    if (byokKeyInput.trim()) {
+      const ok = await applyBrowserKey()
+      if (!ok) {
+        setSaveState('error')
+        setSaveError('Fix your browser key above or clear the field before saving.')
+        return
+      }
+    }
     // Server rows ride with their token operations: a freshly typed
     // token (from the add form or a row's replace field) is sent once
     // and stored encrypted server-side; a row marked for removal
@@ -207,23 +271,10 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
     const patch: Record<string, unknown> = {
       faceId: profile.faceId,
       voiceId: profile.voiceId,
-      brainPreference: profile.brainPreference,
       charterAdditions: profile.charterAdditions,
       memoryMd,
       mcpServers: serverPayload,
     }
-    if (simliKeyInput.trim()) patch.simliKeyRef = simliKeyInput.trim()
-    else if (clearSimliKey) patch.simliKeyRef = null
-    if (otariKeyInput.trim()) patch.otariKeyRef = otariKeyInput.trim()
-    else if (clearOtariKey) patch.otariKeyRef = null
-    if (elevenlabsKeyInput.trim()) patch.elevenlabsKeyRef = elevenlabsKeyInput.trim()
-    else if (clearElevenlabsKey) patch.elevenlabsKeyRef = null
-    if (openaiKeyInput.trim()) patch.openaiKeyRef = openaiKeyInput.trim()
-    else if (clearOpenaiKey) patch.openaiKeyRef = null
-    if (geminiKeyInput.trim()) patch.geminiKeyRef = geminiKeyInput.trim()
-    else if (clearGeminiKey) patch.geminiKeyRef = null
-    if (anthropicKeyInput.trim()) patch.anthropicKeyRef = anthropicKeyInput.trim()
-    else if (clearAnthropicKey) patch.anthropicKeyRef = null
     try {
       const response = await fetch('/api/profile', {
         method: 'PUT',
@@ -239,24 +290,12 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
       setMcpTokenClears([])
       setMcpOAuthClears([])
       if (typeof data.memoryMd === 'string') setMemoryMd(data.memoryMd)
-      setSimliKeyInput('')
-      setOtariKeyInput('')
-      setElevenlabsKeyInput('')
-      setOpenaiKeyInput('')
-      setGeminiKeyInput('')
-      setAnthropicKeyInput('')
-      setClearSimliKey(false)
-      setClearOtariKey(false)
-      setClearElevenlabsKey(false)
-      setClearOpenaiKey(false)
-      setClearGeminiKey(false)
-      setClearAnthropicKey(false)
       setSaveState('saved')
     } catch (reason) {
       setSaveState('error')
       setSaveError(reason instanceof Error ? reason.message : 'Could not save your settings.')
     }
-  }, [profile, saveState, simliKeyInput, otariKeyInput, elevenlabsKeyInput, openaiKeyInput, geminiKeyInput, anthropicKeyInput, clearSimliKey, clearOtariKey, clearElevenlabsKey, clearOpenaiKey, clearGeminiKey, clearAnthropicKey, mcpServers, mcpTokenEdits, mcpTokenClears, mcpOAuthClears])
+  }, [applyBrowserKey, byokKeyInput, memoryMd, profile, saveState, mcpServers, mcpTokenEdits, mcpTokenClears, mcpOAuthClears])
 
   const addMcpServer = useCallback(() => {
     const name = mcpName.trim()
@@ -344,12 +383,8 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
 
   if (!open) return null
 
-  const simliRef = clearSimliKey ? null : profile?.simliKeyRef ?? null
-  const otariRef = clearOtariKey ? null : profile?.otariKeyRef ?? null
-  const elevenlabsRef = clearElevenlabsKey ? null : profile?.elevenlabsKeyRef ?? null
-  const openaiRef = clearOpenaiKey ? null : profile?.openaiKeyRef ?? null
-  const geminiRef = clearGeminiKey ? null : profile?.geminiKeyRef ?? null
-  const anthropicRef = clearAnthropicKey ? null : profile?.anthropicKeyRef ?? null
+  const activePreset = byokProvider !== 'custom' ? getLlmPreset(byokProvider) : null
+  const hasBrowserKey = Boolean(browserLlm.apiKey.trim())
 
   return (
     <div className="settings-overlay">
@@ -405,59 +440,8 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                     {option.name}
                   </button>
                 ))}
-                {!VOICE_OPTIONS.some((option) => option.id === profile.voiceId) && (
-                  <span className="env-chip env-chip-on env-mono" role="radio" aria-checked="true">{profile.voiceId}</span>
-                )}
               </div>
-              <p className="env-hint">Kokoro Heart is free. Any ElevenLabs voice works once ELEVENLABS_API_KEY is set.</p>
-            </div>
-
-            {elevenlabsRef && (
-              <div className="env-row">
-                <label className="env-key" htmlFor="settings-custom-voice">ELEVENLABS_VOICE</label>
-                <div className="env-value">
-                  <input
-                    id="settings-custom-voice"
-                    className="env-input env-mono"
-                    type="text"
-                    autoComplete="off"
-                    placeholder="voice name or ID"
-                    value={customVoiceInput}
-                    onChange={(event) => setCustomVoiceInput(event.target.value)}
-                  />
-                  <button
-                    className="settings-link-button"
-                    type="button"
-                    disabled={!customVoiceInput.trim()}
-                    onClick={() => { update({ voiceId: customVoiceInput.trim() }); setCustomVoiceInput('') }}
-                  >
-                    Use
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <div className="env-row">
-              <span className="env-key">
-                <label htmlFor="settings-simli-key">SIMLI_API_KEY</label>
-                {profile.simliKeyRef && !clearSimliKey && (
-                  <button className="settings-link-button" type="button" onClick={() => { setClearSimliKey(true); setSimliKeyInput(''); setSaveState('idle') }}>Remove</button>
-                )}
-              </span>
-              <div className="env-value">
-                <span className="env-state">{clearSimliKey ? 'will be removed on save' : keyRefLabel(simliRef)}</span>
-                <input
-                  id="settings-simli-key"
-                  className="env-input"
-                  type="password"
-                  autoComplete="off"
-                  placeholder={simliRef ? 'paste to replace' : 'paste key'}
-                  value={simliKeyInput}
-                  onChange={(event) => { setSimliKeyInput(event.target.value); setClearSimliKey(false); setSaveState('idle') }}
-                />
-              </div>
-              {!simliRef && <p className="env-hint">Your own face session. <a className="settings-key-link" href="https://app.simli.com" target="_blank" rel="noreferrer">Get one</a></p>}
-              {simliRef && usage?.lastMintFailedAt && !clearSimliKey && <p className="env-hint">Last face check failed — paste a fresh key.</p>}
+              <p className="env-hint">Kokoro Heart is free. Matilda runs on ElevenLabs.</p>
             </div>
 
             <div className="env-row">
@@ -466,145 +450,143 @@ export function SettingsPanel({ open, onClose }: SettingsPanelProps) {
                 <button
                   type="button"
                   role="radio"
-                  aria-checked={profile.brainPreference !== 'mine'}
-                  className={`env-chip ${profile.brainPreference !== 'mine' ? 'env-chip-on' : ''}`}
-                  onClick={() => update({ brainPreference: 'house' })}
+                  aria-checked={browserLlm.mode !== 'mine'}
+                  className={`env-chip ${browserLlm.mode !== 'mine' ? 'env-chip-on' : ''}`}
+                  onClick={() => {
+                    setBrowserLlmMode('house')
+                    setBrowserLlm(getBrowserLlmState())
+                    setByokError('')
+                    setByokNote('')
+                  }}
                 >
                   Free house service
                 </button>
                 <button
                   type="button"
                   role="radio"
-                  aria-checked={profile.brainPreference === 'mine'}
-                  className={`env-chip ${profile.brainPreference === 'mine' ? 'env-chip-on' : ''}`}
-                  onClick={() => update({ brainPreference: 'mine' })}
+                  aria-checked={browserLlm.mode === 'mine'}
+                  className={`env-chip ${browserLlm.mode === 'mine' ? 'env-chip-on' : ''}`}
+                  onClick={() => {
+                    setBrowserLlmMode('mine')
+                    setBrowserLlm(getBrowserLlmState())
+                    setByokError('')
+                    setByokNote('')
+                  }}
                 >
                   My key
                 </button>
               </div>
-              <p className="env-hint">
-                {profile.brainPreference === 'mine'
-                  ? 'Your own LLM key below runs her chat, unmetered. If it ever fails, the free house service answers instead.'
-                  : 'The free house service runs her chat. Keys below stay unused until you switch to My key.'}
-              </p>
+              <p className="env-hint">Your key stays in your browser and goes straight to the provider. Nadia never receives or stores it.</p>
+              {usage && (
+                <p className="env-hint">Free replies left: {usage.houseRepliesLeft} / {usage.freeTierLimit} this month. Tool turns stay on the house service, and if your key fails, chat retries once on house.</p>
+              )}
             </div>
 
             <div className="env-row">
-              <span className="env-key">
-                <label htmlFor="settings-openai-key">OPENAI_API_KEY</label>
-                {profile.openaiKeyRef && !clearOpenaiKey && (
-                  <button className="settings-link-button" type="button" onClick={() => { setClearOpenaiKey(true); setOpenaiKeyInput(''); setSaveState('idle') }}>Remove</button>
-                )}
-              </span>
-              <div className="env-value">
-                <span className="env-state">{clearOpenaiKey ? 'will be removed on save' : keyRefLabel(openaiRef)}</span>
-                <input
-                  id="settings-openai-key"
-                  className="env-input"
-                  type="password"
-                  autoComplete="off"
-                  placeholder={openaiRef ? 'paste to replace' : 'paste key'}
-                  value={openaiKeyInput}
-                  onChange={(event) => { setOpenaiKeyInput(event.target.value); setClearOpenaiKey(false); setSaveState('idle') }}
-                />
+              <span className="env-key" id="settings-byok-provider">LLM_PROVIDER</span>
+              <div className="env-value" role="radiogroup" aria-labelledby="settings-byok-provider">
+                {BROWSER_LLM_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={byokProvider === preset.id}
+                    className={`env-chip ${byokProvider === preset.id ? 'env-chip-on' : ''}`}
+                    onClick={() => { setByokProvider(preset.id); setByokError(''); setByokNote('') }}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={byokProvider === 'custom'}
+                  className={`env-chip ${byokProvider === 'custom' ? 'env-chip-on' : ''}`}
+                  onClick={() => { setByokProvider('custom'); setByokError(''); setByokNote('') }}
+                >
+                  Custom
+                </button>
               </div>
-              {!openaiRef && <p className="env-hint">Her brain, on your OpenAI account. <a className="settings-key-link" href="https://platform.openai.com/api-keys" target="_blank" rel="noreferrer">Get one</a></p>}
+              {activePreset ? (
+                <p className="env-hint">
+                  Endpoint: <span className="env-mono">{activePreset.baseUrl}</span> ({activePreset.model}).{' '}
+                  <a className="settings-key-link" href={activePreset.keyUrl} target="_blank" rel="noreferrer">Get a key</a>
+                </p>
+              ) : (
+                <p className="env-hint">Any OpenAI-compatible HTTPS endpoint that allows browser CORS.</p>
+              )}
             </div>
+
+            {byokProvider === 'custom' && (
+              <>
+                <div className="env-row">
+                  <label className="env-key" htmlFor="settings-byok-base-url">ROUTER_BASE_URL</label>
+                  <div className="env-value">
+                    <input
+                      id="settings-byok-base-url"
+                      className="env-input env-mono"
+                      type="url"
+                      autoComplete="off"
+                      placeholder="https://api.example.com/v1"
+                      value={byokCustomBaseUrl}
+                      onChange={(event) => { setByokCustomBaseUrl(event.target.value); setByokError(''); setByokNote('') }}
+                    />
+                  </div>
+                </div>
+                <div className="env-row">
+                  <label className="env-key" htmlFor="settings-byok-model">ROUTER_MODEL</label>
+                  <div className="env-value">
+                    <input
+                      id="settings-byok-model"
+                      className="env-input env-mono"
+                      type="text"
+                      autoComplete="off"
+                      placeholder="model id"
+                      value={byokCustomModel}
+                      onChange={(event) => { setByokCustomModel(event.target.value); setByokError(''); setByokNote('') }}
+                    />
+                  </div>
+                </div>
+              </>
+            )}
 
             <div className="env-row">
               <span className="env-key">
-                <label htmlFor="settings-gemini-key">GEMINI_API_KEY</label>
-                {profile.geminiKeyRef && !clearGeminiKey && (
-                  <button className="settings-link-button" type="button" onClick={() => { setClearGeminiKey(true); setGeminiKeyInput(''); setSaveState('idle') }}>Remove</button>
+                <label htmlFor="settings-byok-key">BROWSER_API_KEY</label>
+                {hasBrowserKey && (
+                  <button className="settings-link-button" type="button" onClick={removeBrowserKey}>Remove</button>
                 )}
               </span>
               <div className="env-value">
-                <span className="env-state">{clearGeminiKey ? 'will be removed on save' : keyRefLabel(geminiRef)}</span>
+                <span className="env-state">{browserKeyLabel(browserLlm.apiKey)}</span>
                 <input
-                  id="settings-gemini-key"
+                  id="settings-byok-key"
                   className="env-input"
                   type="password"
                   autoComplete="off"
-                  placeholder={geminiRef ? 'paste to replace' : 'paste key'}
-                  value={geminiKeyInput}
-                  onChange={(event) => { setGeminiKeyInput(event.target.value); setClearGeminiKey(false); setSaveState('idle') }}
+                  data-agent-check="key"
+                  placeholder={hasBrowserKey ? 'paste to replace' : 'paste key (browser only)'}
+                  value={byokKeyInput}
+                  onChange={(event) => { setByokKeyInput(event.target.value); setByokError(''); setByokNote('') }}
                 />
+                <button
+                  className="settings-link-button"
+                  type="button"
+                  disabled={!byokKeyInput.trim() || byokBusy}
+                  onClick={() => void applyBrowserKey()}
+                >
+                  {byokBusy ? 'Checking…' : 'Use in this browser'}
+                </button>
               </div>
-              {!geminiRef && <p className="env-hint">Her brain, on your Google AI account. <a className="settings-key-link" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Get one</a></p>}
+              {byokNote && <p className="env-hint">{byokNote}</p>}
+              {byokError && <p className="settings-note settings-note-error" role="alert">{byokError}</p>}
+              {!hasBrowserKey && browserLlm.mode === 'mine' && (
+                <p className="env-hint">No browser key entered yet — chat stays on the free house service until you add one.</p>
+              )}
+              {hasBrowserKey && (
+                <p className="env-hint">Held in memory and session storage for this tab only — cleared when you remove it, sign out, or close the tab.</p>
+              )}
             </div>
-
-            <div className="env-row">
-              <span className="env-key">
-                <label htmlFor="settings-anthropic-key">ANTHROPIC_API_KEY</label>
-                {profile.anthropicKeyRef && !clearAnthropicKey && (
-                  <button className="settings-link-button" type="button" onClick={() => { setClearAnthropicKey(true); setAnthropicKeyInput(''); setSaveState('idle') }}>Remove</button>
-                )}
-              </span>
-              <div className="env-value">
-                <span className="env-state">{clearAnthropicKey ? 'will be removed on save' : keyRefLabel(anthropicRef)}</span>
-                <input
-                  id="settings-anthropic-key"
-                  className="env-input"
-                  type="password"
-                  autoComplete="off"
-                  placeholder={anthropicRef ? 'paste to replace' : 'paste key'}
-                  value={anthropicKeyInput}
-                  onChange={(event) => { setAnthropicKeyInput(event.target.value); setClearAnthropicKey(false); setSaveState('idle') }}
-                />
-              </div>
-              {!anthropicRef && <p className="env-hint">Her brain, on your Anthropic account. <a className="settings-key-link" href="https://console.anthropic.com/settings/keys" target="_blank" rel="noreferrer">Get one</a></p>}
-            </div>
-
-            <div className="env-row">
-              <span className="env-key">
-                <label htmlFor="settings-otari-key">OTARI_API_KEY</label>
-                {profile.otariKeyRef && !clearOtariKey && (
-                  <button className="settings-link-button" type="button" onClick={() => { setClearOtariKey(true); setOtariKeyInput(''); setSaveState('idle') }}>Remove</button>
-                )}
-              </span>
-              <div className="env-value">
-                <span className="env-state">{clearOtariKey ? 'will be removed on save' : keyRefLabel(otariRef)}</span>
-                <input
-                  id="settings-otari-key"
-                  className="env-input"
-                  type="password"
-                  autoComplete="off"
-                  placeholder={otariRef ? 'paste to replace' : 'paste key'}
-                  value={otariKeyInput}
-                  onChange={(event) => { setOtariKeyInput(event.target.value); setClearOtariKey(false); setSaveState('idle') }}
-                />
-              </div>
-              <p className="env-hint">
-                {usage
-                  ? (otariRef && usage.houseRepliesLeft <= 0 ? 'Running on your key.' : `Free replies left: ${usage.houseRepliesLeft} / ${usage.freeTierLimit} this month.`)
-                  : 'Takes over when the free replies run out.'}
-                {!otariRef && <> <a className="settings-key-link" href="https://otari.ai" target="_blank" rel="noreferrer">Get one</a></>}
-              </p>
-            </div>
-
-            <div className="env-row">
-              <span className="env-key">
-                <label htmlFor="settings-elevenlabs-key">ELEVENLABS_API_KEY</label>
-                {profile.elevenlabsKeyRef && !clearElevenlabsKey && (
-                  <button className="settings-link-button" type="button" onClick={() => { setClearElevenlabsKey(true); setElevenlabsKeyInput(''); setSaveState('idle') }}>Remove</button>
-                )}
-              </span>
-              <div className="env-value">
-                <span className="env-state">{clearElevenlabsKey ? 'will be removed on save' : keyRefLabel(elevenlabsRef)}</span>
-                <input
-                  id="settings-elevenlabs-key"
-                  className="env-input"
-                  type="password"
-                  autoComplete="off"
-                  placeholder={elevenlabsRef ? 'paste to replace' : 'paste key'}
-                  value={elevenlabsKeyInput}
-                  onChange={(event) => { setElevenlabsKeyInput(event.target.value); setClearElevenlabsKey(false); setSaveState('idle') }}
-                />
-              </div>
-              {!elevenlabsRef && <p className="env-hint">Speech on your account, any voice. <a className="settings-key-link" href="https://elevenlabs.io/app/settings/api-keys" target="_blank" rel="noreferrer">Get one</a></p>}
-            </div>
-
-            <p className="env-hint">Keys are stored encrypted — only the last 4 digits ever show.</p>
 
             <div className="env-row">
               <span className="env-key" id="settings-mcp-key">MCP_SERVERS</span>

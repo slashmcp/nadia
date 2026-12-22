@@ -3,27 +3,21 @@ import { get, put } from '@vercel/blob'
 import { personKeyFromEmail } from '@/lib/person'
 
 /**
- * The ONLY module that ever touches a person's raw API keys.
+ * Encrypted server-side secrets store for delegated MCP connections
+ * and the house business calendar ONLY — never visitor LLM, Simli, or
+ * ElevenLabs API keys (those stay strictly in the visitor's browser
+ * or on the house server env).
  *
- * Raw keys live encrypted in people/<personKey>/secrets.json in the
- * person's own Blob home — never inside profile.json, never in a
- * response, never in a log. Encryption is AES-256-GCM under the
- * server-only master key in KEY_ENCRYPTION_SECRET (base64, 32 bytes),
- * with a fresh random IV per save and the GCM auth tag appended to the
- * ciphertext payload.
+ * Secrets live encrypted in people/<personKey>/secrets.json in Blob
+ * storage under AES-256-GCM with KEY_ENCRYPTION_SECRET (base64,
+ * 32 bytes), a fresh random IV per save, and the GCM auth tag appended
+ * to the ciphertext payload.
  *
- * Unlike lib/people.ts, writes here THROW on failure: a key save that
- * did not happen must be an error the person sees, never a silent
- * no-op. Reads degrade to null/false for the chat/brain callers — a
- * key that cannot be read is treated as no key for that one call.
- * Reconciliation is stricter: the profile route clears a display ref
- * only on PROOF the secret is absent, via the tri-state probes below
- * (probePersonKey / probeMcpToken) — a read that cannot be
- * interpreted (store hiccup, unconfigured store, missing master key)
- * proves nothing and must never orphan the stored ciphertext.
+ * Writes here THROW on failure so a failed save/connect is never a
+ * silent no-op. Reconciliation clears a display ref only on PROOF the
+ * secret is absent, via the tri-state probes (probeMcpToken /
+ * probeMcpOAuth) — an unreadable read proves nothing.
  */
-
-export type PersonKeyKind = 'simli' | 'otari' | 'elevenlabs' | 'openai' | 'gemini' | 'anthropic'
 
 /** Storage is not provisioned (Blob token or encryption secret missing). */
 export class SecretsNotConfiguredError extends Error {
@@ -49,19 +43,10 @@ export interface StoredKey {
 
 interface SecretsFile {
   version: 1
-  simli: StoredKey | null
-  otari: StoredKey | null
-  elevenlabs: StoredKey | null
-  openai: StoredKey | null
-  gemini: StoredKey | null
-  anthropic: StoredKey | null
   /**
    * Per-server MCP tokens, keyed by the slot id derived from the
    * server's URL (see mcpTokenSlot) — a person can save up to 16
-   * servers, each with its own token, and no fixed kind list could
-   * name them. Files written before this field existed parse with an
-   * empty map; the tokens join the same encrypted store, never the
-   * profile.
+   * servers, each with its own token.
    */
   mcpTokens: Record<string, StoredKey>
   /**
@@ -69,8 +54,7 @@ interface SecretsFile {
    * mcpTokens. Each entry encrypts one JSON McpOAuthTokens record —
    * the access + refresh tokens a sign-in minted, their expiry, and
    * the token endpoint + client that produced them, so a refresh
-   * never needs discovery again. Files written before this field
-   * existed parse with an empty map.
+   * never needs discovery again.
    */
   mcpOAuth: Record<string, StoredKey>
   /**
@@ -83,7 +67,7 @@ interface SecretsFile {
   mcpOAuthPending: Record<string, StoredKey>
 }
 
-const EMPTY_SECRETS_FILE: SecretsFile = { version: 1, simli: null, otari: null, elevenlabs: null, openai: null, gemini: null, anthropic: null, mcpTokens: {}, mcpOAuth: {}, mcpOAuthPending: {} }
+const EMPTY_SECRETS_FILE: SecretsFile = { version: 1, mcpTokens: {}, mcpOAuth: {}, mcpOAuthPending: {} }
 
 const SECRETS_FILE = 'secrets.json'
 const IV_BYTES = 12
@@ -197,12 +181,6 @@ function tryParseSecretsFile(text: string): SecretsFile | null {
   }
   return {
     version: 1,
-    simli: entry(value.simli),
-    otari: entry(value.otari),
-    elevenlabs: entry(value.elevenlabs),
-    openai: entry(value.openai),
-    gemini: entry(value.gemini),
-    anthropic: entry(value.anthropic),
     mcpTokens,
     mcpOAuth: entryMap(value.mcpOAuth, 32),
     mcpOAuthPending: entryMap(value.mcpOAuthPending, 16),
@@ -285,80 +263,6 @@ async function readSecrets(email: string): Promise<SecretsRead> {
   return { state: 'ok', file }
 }
 
-/**
- * Whether a usable key of this kind is on file for the person. False
- * when storage is unconfigured, the encryption secret is missing, or no
- * key was saved — callers fall back to house behaviour only on false
- * from THIS check before any key use is attempted.
- */
-export async function personHasKey(email: string, kind: PersonKeyKind): Promise<boolean> {
-  if (!email || !blobConfigured() || !masterKey()) return false
-  const file = await readSecretsFile(email)
-  return Boolean(file?.[kind])
-}
-
-/**
- * Probe one fixed key slot for reconciliation: 'absent' only when
- * the store provably holds nothing for the kind (the file is missing,
- * or an ok read shows an empty slot); 'unknown' whenever the read
- * cannot be interpreted — including a missing/malformed master key,
- * which says nothing about what is stored; 'undecryptable' when the
- * slot is present on an ok read but the ciphertext no longer opens.
- * Only 'absent' may clear the kind's display ref.
- */
-export async function probePersonKey(email: string, kind: PersonKeyKind): Promise<SecretSlotState> {
-  const key = masterKey()
-  if (!email || !key) return 'unknown'
-  const read = await readSecrets(email)
-  if (read.state === 'unreadable') return 'unknown'
-  if (read.state === 'absent') return 'absent'
-  const stored = read.file[kind]
-  if (!stored) return 'absent'
-  return decryptValue(key, stored) !== null ? 'present' : 'undecryptable'
-}
-
-/**
- * The person's decrypted raw key, or null when none is on file or it
- * cannot be decrypted. The result must live only in a local variable
- * for the duration of one upstream call — never in a response, header,
- * error, or log.
- */
-export async function getPersonKey(email: string, kind: PersonKeyKind): Promise<string | null> {
-  const key = masterKey()
-  if (!email || !key) return null
-  const file = await readSecretsFile(email)
-  const stored = file?.[kind]
-  if (!stored) return null
-  return decryptValue(key, stored)
-}
-
-/**
- * Encrypt and store a raw key. Throws SecretsNotConfiguredError when
- * storage is not provisioned and SecretsWriteError when the write
- * fails — a save that did not happen is always a visible error.
- */
-export async function savePersonKey(email: string, kind: PersonKeyKind, rawKey: string): Promise<void> {
-  const key = masterKey()
-  if (!blobConfigured() || !key) throw new SecretsNotConfiguredError()
-  const file = (await readSecretsFile(email)) ?? { ...EMPTY_SECRETS_FILE }
-  file[kind] = encryptValue(key, rawKey)
-  await writeSecretsFile(email, file)
-}
-
-/**
- * Remove a stored key. Throws SecretsNotConfiguredError when Blob is
- * unconfigured and SecretsWriteError when the write fails, so a delete
- * that did not happen is never reported as done. (Clearing needs no
- * encryption key — only the store.)
- */
-export async function clearPersonKey(email: string, kind: PersonKeyKind): Promise<void> {
-  if (!blobConfigured()) throw new SecretsNotConfiguredError()
-  const file = await readSecretsFile(email)
-  if (!file || !file[kind]) return
-  file[kind] = null
-  await writeSecretsFile(email, file)
-}
-
 // ---------------------------------------------------------------------------
 // Per-server MCP tokens. Some hosted MCP servers (GitHub above all)
 // authenticate with a static personal token sent as an Authorization
@@ -386,14 +290,14 @@ function mcpTokenSlot(url: string): string {
   return mcpServerSlot(url)
 }
 
-/** Whether a token for this server is on file for the person. Mirrors personHasKey's semantics. */
+/** Whether a token for this server is on file for the person. */
 export async function personHasMcpToken(email: string, url: string): Promise<boolean> {
   if (!email || !url || !blobConfigured() || !masterKey()) return false
   const file = await readSecretsFile(email)
   return Boolean(file?.mcpTokens[mcpTokenSlot(url)])
 }
 
-/** Probe one server's token slot for reconciliation — probePersonKey's contract, for MCP tokens. */
+/** Probe one server's token slot for reconciliation. */
 export async function probeMcpToken(email: string, url: string): Promise<SecretSlotState> {
   const key = masterKey()
   if (!email || !url || !key) return 'unknown'
@@ -421,8 +325,8 @@ export async function getMcpToken(email: string, url: string): Promise<string | 
 
 /**
  * Encrypt and store one server's token. Throws
- * SecretsNotConfiguredError / SecretsWriteError exactly like
- * savePersonKey — a save that did not happen is a visible error.
+ * SecretsNotConfiguredError / SecretsWriteError — a save that did not
+ * happen is a visible error.
  */
 export async function saveMcpToken(email: string, url: string, rawToken: string): Promise<void> {
   const key = masterKey()
@@ -433,7 +337,7 @@ export async function saveMcpToken(email: string, url: string, rawToken: string)
   await writeSecretsFile(email, file)
 }
 
-/** Remove one server's token. Same throwing contract as clearPersonKey. */
+/** Remove one server's token. Throws SecretsNotConfiguredError / SecretsWriteError on failure. */
 export async function clearMcpToken(email: string, url: string): Promise<void> {
   if (!blobConfigured()) throw new SecretsNotConfiguredError()
   const file = await readSecretsFile(email)

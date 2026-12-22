@@ -10,7 +10,7 @@ export interface ChartSpec {
 }
 
 const CHART_MARKER = '[CHART:'
-const STREAM_MARKERS = ['[CHART:', '[CHOICES:', '[REMEMBER:', '[SETTING:'] as const
+const STREAM_MARKERS = ['[CHART:', '[CHOICES:', '[REMEMBER:', '[SETTING:', '[HOUSE_TOOLS]'] as const
 const NUMBER_PATTERN = /(?<![A-Za-z0-9_])-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|(?<![A-Za-z0-9_])-?\d+(?:\.\d+)?/g
 const WEATHER_METRIC_CUE = /celsius|°c|km\/h|kph/i
 
