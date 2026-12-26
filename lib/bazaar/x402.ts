@@ -49,7 +49,7 @@ export function build402(endpoint: BazaarEndpoint) {
   const resourceUrl = `${publicAppUrl()}/api/bazaar/${endpoint}`
   const exampleBody =
     endpoint === 'read'
-      ? { url: 'https://books.toscrape.com', question: 'What is the page title?' }
+      ? { url: 'https://books.toscrape.com' }
       : { url: 'https://books.toscrape.com', question: 'Is this a bookstore?' }
   return {
     x402Version: X402_VERSION,

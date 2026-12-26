@@ -13,13 +13,13 @@
 // immediately: the buyer already paid for exactly this.
 
 import { NextResponse } from 'next/server'
-import { cdpConfig, relayConfig, type BazaarEndpoint } from './config'
+import { BAZAAR_PRICES, cdpConfig, relayConfig, type BazaarEndpoint } from './config'
 import { build402, decodePayment, facilitatorSettle, facilitatorVerify, paymentResponseHeader } from './x402'
 import { relayClaim, relayCommit, relayFulfill, type RelayOrder } from './relay'
 
 const CORS_HEADERS = {
   'access-control-allow-origin': '*',
-  'access-control-allow-methods': 'POST, OPTIONS',
+  'access-control-allow-methods': 'GET, POST, OPTIONS',
   'access-control-allow-headers': 'Accept, Content-Type, PAYMENT-SIGNATURE, X-PAYMENT',
   'access-control-expose-headers': 'PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-PAYMENT-RESPONSE',
 }
@@ -30,6 +30,20 @@ export function bazaarOptions(): NextResponse {
 
 function json(status: number, body: Record<string, unknown>, extraHeaders: Record<string, string> = {}): NextResponse {
   return NextResponse.json(body, { status, headers: { ...CORS_HEADERS, ...extraHeaders } })
+}
+
+/** GET price tag: the same discovery document the 402 carries, served
+ *  free so a browser or crawler knocking with GET gets something to
+ *  read. Never returns an actual read/verdict result. */
+export function bazaarInfo(endpoint: BazaarEndpoint): NextResponse {
+  const discovery: Record<string, unknown> = { ...(build402(endpoint) as unknown as Record<string, unknown>) }
+  delete discovery.error
+  return json(200, {
+    ok: true,
+    method: 'POST',
+    priceUsdc: BAZAAR_PRICES[endpoint].amountUsdc,
+    ...discovery,
+  })
 }
 
 function paymentRequired(endpoint: BazaarEndpoint): NextResponse {
