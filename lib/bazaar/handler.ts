@@ -14,8 +14,8 @@
 
 import { NextResponse } from 'next/server'
 import { BAZAAR_PRICES, cdpConfig, relayConfig, type BazaarEndpoint } from './config'
-import { build402, decodePayment, facilitatorSettle, facilitatorVerify, paymentResponseHeader } from './x402'
-import { relayClaim, relayCommit, relayFulfill, type RelayOrder } from './relay'
+import { build402 } from './quote'
+import type { RelayOrder } from './relay'
 
 const CORS_HEADERS = {
   'access-control-allow-origin': '*',
@@ -68,7 +68,7 @@ function rateLimited(req: Request): boolean {
   return entry.count > 30
 }
 
-function deliver(order: RelayOrder): NextResponse {
+function deliver(order: RelayOrder, paymentResponseHeader: (txHash: string) => string): NextResponse {
   const receipt = order.receipt as { txHash?: string } | null
   const headers: Record<string, string> = {}
   if (receipt?.txHash) headers['payment-response'] = paymentResponseHeader(receipt.txHash)
@@ -95,6 +95,9 @@ export async function handleBazaar(req: Request, endpoint: BazaarEndpoint): Prom
   if (!url) return json(400, { ok: false, code: 'URL_REQUIRED' })
   if (endpoint === 'verdict' && !question?.trim()) return json(400, { ok: false, code: 'QUESTION_REQUIRED' })
 
+  const [{ decodePayment, facilitatorSettle, facilitatorVerify, paymentResponseHeader }, { relayClaim, relayCommit, relayFulfill }] =
+    await Promise.all([import('./x402'), import('./relay')])
+
   const payment = decodePayment(paymentHeader, endpoint)
   if (!payment) return json(402, { ok: false, code: 'PAYMENT_INVALID' })
   if (!cdpConfig()) return json(503, { ok: false, code: 'FACILITATOR_NOT_CONFIGURED' })
@@ -102,7 +105,7 @@ export async function handleBazaar(req: Request, endpoint: BazaarEndpoint): Prom
   // Idempotent recovery first: if this exact proof already settled, the
   // buyer is retrying after a lost response — hand back the deliverable.
   const pre = await relayClaim({ proofKey: payment.proofKey, endpoint, buyer: payment.from, url, question })
-  if (pre.ok && pre.order.status === 'settled' && pre.order.response) return deliver(pre.order)
+  if (pre.ok && pre.order.status === 'settled' && pre.order.response) return deliver(pre.order, paymentResponseHeader)
 
   // Verify before anything is claimed or fulfilled.
   const verified = await facilitatorVerify(payment, endpoint)
@@ -131,5 +134,5 @@ export async function handleBazaar(req: Request, endpoint: BazaarEndpoint): Prom
   }
   const commit = await relayCommit(payment.proofKey, settled.txHash)
   if (!commit.ok) return json(502, { ok: false, code: commit.code, orderId: payment.proofKey })
-  return deliver(commit.order)
+  return deliver(commit.order, paymentResponseHeader)
 }
