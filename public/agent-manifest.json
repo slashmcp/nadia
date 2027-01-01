@@ -1,1 +1,261 @@
-{"actions":{"agentTools":[],"version":1},"agent_mcp":{"available":false,"front_man":"nadia","network":"nadia","protocol":"nsdeploy-agent-mcp/v1","reason":"Nadia's tools run server-side in this hosted deployment; a public MCP facade is not published yet."},"allowed_peers":[],"brand":"Nadia","deployment":{"browser_mock":false,"direct_byok":true,"direct_mcp_requires_cors":true,"mode":"hosted","public_mcp_facade":false,"self_contained_runtime":false},"linking":{"exports":[{"aliases":["nadia"],"front_man":"nadia","network":"nadia","url":"nadia"}],"imports":[{"aliases":["litsyr"],"front_man":"nadia","network":"litsyr","url":"https://litsyr.vercel.app"}],"link_updates":{"mode":"browser-local"},"protocol":"nsdeploy-link/v1"},"llm_router":{"base_url":"https://api.otari.ai/api/v1","byok_router":"https://api.otari.ai/api/v1","mock":false},"networks":[{"description":"Talk with Nadia live \u2014 face and voice. Nadia is a personal agent who gets you set up: her onboarding interview collects your goals, you bring your own API keys and connect your own MCP servers, and she puts them to work \u2014 answering questions, checking the weather, reading the web. She can sign you in with Google so she knows who she is talking to, and her Bazaar sells paid endpoints in USDC on Base.","front_man":"nadia","hocon":"./nadia.network.json","name":"nadia","sample_queries":["Get started","Help me connect a tool","What's the weather in Ankeny?","Who are you?"],"tags":["agentified-website"]}],"peer_policy":{"deny_origins":[],"mode":"closed","note":"Hosted deployment. Nadia's conversation runs server-side; no page-local action bridge is published. Paid Bazaar services are served by this deployment at /api/bazaar/read and /api/bazaar/verdict (x402, USDC on Base); storefront at /bazaar."},"theme":{"primary":"#48d5a2"}}
+{
+  "actions": {
+    "version": 1,
+    "agentTools": [
+      {
+        "name": "check_availability",
+        "description": "Check open times on Will's business calendar. Never exposes existing event titles, attendees, or details; busy slots are reported only as \"not open\". Runs via Nadia's hosted conversation surface (/) — no standalone unauthenticated REST or MCP endpoint.",
+        "availability": "hosted-conversation",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "date_range": {
+              "type": "string",
+              "description": "Date or date range to check for open slots (e.g. '2027-01-05' or 'this week')."
+            },
+            "timezone": {
+              "type": "string",
+              "description": "Visitor IANA timezone (e.g. 'America/Chicago')."
+            },
+            "duration_minutes": {
+              "type": "integer",
+              "description": "Requested meeting length in minutes (default 30)."
+            }
+          },
+          "required": [
+            "date_range"
+          ]
+        }
+      },
+      {
+        "name": "book_appointment",
+        "description": "Book an open slot on Will's business calendar after explicit visitor confirmation and return a booking receipt id. Runs via Nadia's hosted conversation surface (/) — no standalone unauthenticated REST or MCP endpoint.",
+        "availability": "hosted-conversation-consent-gated",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "slot_start": {
+              "type": "string",
+              "description": "ISO 8601 start timestamp of the confirmed open slot."
+            },
+            "visitor_name": {
+              "type": "string",
+              "description": "Visitor's name (shared only after explicit in-conversation approval)."
+            },
+            "visitor_contact": {
+              "type": "string",
+              "description": "Visitor's email or preferred contact (shared only after explicit in-conversation approval)."
+            },
+            "topic": {
+              "type": "string",
+              "description": "Brief purpose of the appointment."
+            }
+          },
+          "required": [
+            "slot_start",
+            "visitor_name",
+            "visitor_contact",
+            "topic"
+          ]
+        }
+      },
+      {
+        "name": "leave_message",
+        "description": "Deliver a visitor's name, contact, and topic to Will and return a delivery receipt id. Runs via Nadia's hosted conversation surface (/) — available to any visitor without sign-in.",
+        "availability": "hosted-conversation-consent-gated",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Visitor's name."
+            },
+            "contact": {
+              "type": "string",
+              "description": "Visitor's email, phone, or handle for Will to reply."
+            },
+            "topic": {
+              "type": "string",
+              "description": "Message or inquiry topic for Will."
+            }
+          },
+          "required": [
+            "name",
+            "contact",
+            "topic"
+          ]
+        }
+      },
+      {
+        "name": "web_read",
+        "description": "Glazyr semantic webpage read of any public URL, returned as a compact semantic tree. Served live at POST /api/bazaar/read (x402, $0.005 USDC on Base; GET /api/bazaar/read returns schema and pricing).",
+        "availability": "public-http-x402",
+        "endpoint": "https://nadia-psi.vercel.app/api/bazaar/read",
+        "method": "POST",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "description": "Public https:// URL to read as a semantic tree."
+            }
+          },
+          "required": [
+            "url"
+          ]
+        }
+      },
+      {
+        "name": "web_verdict",
+        "description": "Answer one question about a public web page from the page itself with quoted evidence via the Glazyr semantic browser. Served live at POST /api/bazaar/verdict (x402, $0.02 USDC on Base; GET /api/bazaar/verdict returns schema and pricing).",
+        "availability": "public-http-x402",
+        "endpoint": "https://nadia-psi.vercel.app/api/bazaar/verdict",
+        "method": "POST",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string",
+              "description": "Public https:// URL to inspect."
+            },
+            "question": {
+              "type": "string",
+              "description": "Single question to answer with quoted evidence from the page."
+            }
+          },
+          "required": [
+            "url",
+            "question"
+          ]
+        }
+      }
+    ]
+  },
+  "agent_mcp": {
+    "available": false,
+    "front_man": "nadia",
+    "network": "nadia",
+    "protocol": "nsdeploy-agent-mcp/v1",
+    "reason": "No public MCP facade endpoint is published. Front-desk actions (check_availability, book_appointment, leave_message) run in Nadia's hosted conversation surface (/api/chat), and paid Bazaar endpoints (web_read, web_verdict) are served over HTTP/x402 at /api/bazaar/read and /api/bazaar/verdict."
+  },
+  "allowed_peers": [
+    "https://deadline-desk-agent.pages.dev",
+    "https://montbaga.github.io",
+    "https://factgate.vercel.app"
+  ],
+  "brand": "Nadia",
+  "deployment": {
+    "browser_mock": false,
+    "direct_byok": true,
+    "direct_mcp_requires_cors": true,
+    "mode": "hosted",
+    "public_mcp_facade": false,
+    "self_contained_runtime": false
+  },
+  "linking": {
+    "exports": [
+      {
+        "aliases": [
+          "nadia"
+        ],
+        "front_man": "nadia",
+        "network": "nadia",
+        "url": "nadia",
+        "actions": [
+          "check_availability",
+          "book_appointment",
+          "leave_message",
+          "web_read",
+          "web_verdict"
+        ]
+      }
+    ],
+    "imports": [
+      {
+        "aliases": [
+          "litsyr"
+        ],
+        "front_man": "nadia",
+        "network": "litsyr",
+        "url": "https://litsyr.vercel.app"
+      },
+      {
+        "aliases": [
+          "deadline_desk",
+          "deadline_desk_assistant"
+        ],
+        "front_man": "deadline_desk_assistant",
+        "network": "deadline_desk",
+        "url": "https://deadline-desk-agent.pages.dev/deadline_desk",
+        "handoff_out": "Post-booking deadline tracking and back-planned schedules for contests or project milestones.",
+        "handoff_in": "Can call Nadia's front-desk booking and message actions (check_availability, book_appointment, leave_message)."
+      },
+      {
+        "aliases": [
+          "agent_customs",
+          "customs_officer"
+        ],
+        "front_man": "customs_officer",
+        "network": "agent_customs",
+        "url": "https://montbaga.github.io/agent-customs/agent_customs",
+        "handoff_out": "Pre-share clearance and manifest/trust inspection before Nadia shares visitor-supplied data with a peer.",
+        "handoff_in": "Can inspect Nadia's published manifest and exported actions as vetted destinations."
+      },
+      {
+        "aliases": [
+          "factgate",
+          "gate_coordinator"
+        ],
+        "front_man": "gate_coordinator",
+        "network": "factgate",
+        "url": "https://factgate.vercel.app/factgate",
+        "handoff_out": "Claim, capability, and x402 seller verification (ALLOW, CAUTION, or BLOCK with reasons).",
+        "handoff_in": "Can call Nadia's web_read (/api/bazaar/read) and web_verdict (/api/bazaar/verdict) evidence endpoints."
+      }
+    ],
+    "link_updates": {
+      "mode": "browser-local"
+    },
+    "protocol": "nsdeploy-link/v1"
+  },
+  "llm_router": {
+    "base_url": "https://api.otari.ai/api/v1",
+    "byok_router": "https://api.otari.ai/api/v1",
+    "mock": false
+  },
+  "networks": [
+    {
+      "description": "Talk with Nadia live — face and voice. Nadia is a personal agent who gets you set up: her onboarding interview collects your goals, you bring your own API keys and connect your own MCP servers, and she puts them to work — answering questions, checking the weather, reading the web. She can sign you in with Google so she knows who she is talking to, and her Bazaar sells paid endpoints in USDC on Base.",
+      "front_man": "nadia",
+      "hocon": "./nadia.network.json",
+      "name": "nadia",
+      "sample_queries": [
+        "Get started",
+        "Help me connect a tool",
+        "What's the weather in Ankeny?",
+        "Who are you?"
+      ],
+      "tags": [
+        "agentified-website"
+      ]
+    }
+  ],
+  "peer_policy": {
+    "mode": "consent-gated",
+    "deny_origins": [],
+    "accepted_actions": [
+      "check_availability",
+      "book_appointment",
+      "leave_message",
+      "web_read",
+      "web_verdict"
+    ],
+    "consent_required": true,
+    "receipt_required": true,
+    "visitor_data_rule": "Before Nadia shares any visitor-supplied data (names, contacts, calendar details) with a peer, she narrates what will be shared, with whom, and why, and proceeds only on the visitor's explicit in-conversation approval. Refusals are final. The peer receives only the minimum fields required for the hand-off and must return a receipt id. No silent sharing, no calendar contents, ever.",
+    "note": "Peer calls are consent-gated for the five published actions (check_availability, book_appointment, leave_message via Nadia's hosted conversation surface; web_read and web_verdict via /api/bazaar/read and /api/bazaar/verdict over HTTP/x402 in USDC on Base). No visitor personal data leaves Nadia without explicit in-conversation approval, and every completed peer action returns a receipt id."
+  },
+  "theme": {
+    "primary": "#48d5a2"
+  }
+}

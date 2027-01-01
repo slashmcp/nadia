@@ -1,1 +1,25 @@
-{"networks":{"litsyr":{},"nadia":{}},"version":1}
+{
+  "version": 1,
+  "networks": {
+    "nadia": {
+      "name": "nadia",
+      "url": "https://nadia-psi.vercel.app/nadia",
+      "description": "Talk with Nadia live — face and voice. Front-desk availability, appointment booking, message taking, and paid Glazyr semantic web_read (/api/bazaar/read) and web_verdict (/api/bazaar/verdict) endpoints in USDC on Base."
+    },
+    "deadline_desk": {
+      "name": "deadline_desk",
+      "url": "https://deadline-desk-agent.pages.dev/deadline_desk",
+      "description": "Deadline Desk: find open prize contests and hackathons you can still enter, shortlist them, and get a back-planned schedule. Nadia hands off post-booking deadline tracking; Deadline Desk can call Nadia's front-desk booking and message actions."
+    },
+    "agent_customs": {
+      "name": "agent_customs",
+      "url": "https://montbaga.github.io/agent-customs/agent_customs",
+      "description": "Agent Customs: border control for the Open Agentic Web — inspects any agent network before it runs in your browser. Nadia hands off pre-share clearance before sharing visitor data; Agent Customs can inspect Nadia's published actions and manifest."
+    },
+    "factgate": {
+      "name": "factgate",
+      "url": "https://factgate.vercel.app/factgate",
+      "description": "FactGate: check an agent website or x402 seller before you connect or pay (ALLOW, CAUTION, or BLOCK with reasons). Nadia hands off claim/endpoint verification; FactGate can call Nadia's web_read and web_verdict evidence endpoints."
+    }
+  }
+}
